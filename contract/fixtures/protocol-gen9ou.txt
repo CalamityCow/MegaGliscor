@@ -1,0 +1,76 @@
+|init|battle
+|title|MegaGliscor vs. calamitycow
+|player|p1|MegaGliscor|266|1500
+|player|p2|calamitycow|school|1500
+|poke|p1|Gliscor, M|
+|poke|p1|Ting-Lu, M|
+|poke|p1|Slowking-Galar, F|
+|poke|p1|Cinderace, M|
+|poke|p1|Corviknight, M|
+|poke|p1|Tyranitar, M|
+|poke|p2|Great Tusk, M|
+|poke|p2|Gholdengo, M|
+|poke|p2|Kingambit, F|
+|poke|p2|Dragapult, M|
+|poke|p2|Clodsire, M|
+|poke|p2|Enamorus, F|
+|teampreview
+|start
+|switch|p1a: Gliscor|Gliscor, M|100/100
+|switch|p2a: Tusk|Great Tusk, M|100/100
+|turn|1
+|move|p1a: Gliscor|Stealth Rock|p2a: Tusk
+|-sidestart|p2: calamitycow|move: Stealth Rock
+|move|p2a: Tusk|Headlong Rush|p1a: Gliscor
+|-supereffective|p1a: Gliscor
+|-damage|p1a: Gliscor|34/100
+|-unboost|p2a: Tusk|def|1
+|-unboost|p2a: Tusk|spd|1
+|turn|2
+|switch|p1a: Ting-Lu|Ting-Lu, M|100/100
+|move|p2a: Tusk|Rapid Spin|p1a: Ting-Lu
+|-damage|p1a: Ting-Lu|88/100
+|-sideend|p2: calamitycow|move: Stealth Rock
+|turn|3
+|move|p1a: Ting-Lu|Spikes|p2a: Tusk
+|-sidestart|p2: calamitycow|move: Spikes
+|move|p2a: Tusk|Stealth Rock|p1a: Ting-Lu
+|-sidestart|p1: MegaGliscor|move: Stealth Rock
+|turn|4
+|move|p1a: Ting-Lu|Earthquake|p2a: Tusk
+|-damage|p2a: Tusk|0 fnt
+|faint|p2a: Tusk
+|turn|5
+|switch|p2a: Gambit|Kingambit, F|100/100
+|-damage|p2a: Gambit|88/100|[from] Stealth Rock
+|move|p1a: Ting-Lu|Spikes|p2a: Gambit
+|-sidestart|p2: calamitycow|move: Spikes
+|move|p2a: Gambit|Swords Dance|p2a: Gambit
+|-boost|p2a: Gambit|atk|2
+|turn|6
+|move|p2a: Gambit|Sucker Punch|p1a: Ting-Lu
+|-damage|p1a: Ting-Lu|0 fnt
+|faint|p1a: Ting-Lu
+|turn|7
+|switch|p1a: Tar|Tyranitar, M|100/100
+|-weather|Sandstorm|[from] ability: Sand Stream|[of] p1a: Tar
+|-damage|p1a: Tar|88/100|[from] Stealth Rock
+|move|p2a: Gambit|Kowtow Cleave|p1a: Tar
+|-damage|p1a: Tar|52/100
+|turn|8
+|switch|p1a: Corv|Corviknight, M|100/100
+|-damage|p1a: Corv|88/100|[from] Stealth Rock
+|move|p2a: Gambit|Kowtow Cleave|p1a: Corv
+|-damage|p1a: Corv|44/100
+|turn|9
+|move|p1a: Corv|Roost|p1a: Corv
+|-heal|p1a: Corv|94/100
+|move|p2a: Gambit|Kowtow Cleave|p1a: Corv
+|-damage|p1a: Corv|50/100
+|turn|10
+|move|p1a: Corv|Body Press|p2a: Gambit
+|-damage|p2a: Gambit|12/100
+|move|p2a: Gambit|Kowtow Cleave|p1a: Corv
+|-damage|p1a: Corv|0 fnt
+|faint|p1a: Corv
+|win|calamitycow

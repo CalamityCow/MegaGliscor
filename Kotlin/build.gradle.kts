@@ -54,6 +54,9 @@ kotlin {
         group = "verification"
         description = "Run the debug state serializer main"
         mainClass.set("engine.DebugMainKt")
+        // The generated UniFFI bindings load the cdylib by name through JNA, so the debug
+        // runner needs the same library path that main.kt sets at runtime.
+        jvmArgs("-Djna.library.path=${project.rootDir.parent}/poke-engine-ffi/target/release")
         // Use assembled output + runtime configuration to form classpath
         classpath =
             files("${project.buildDir}/classes/kotlin/main", "${project.buildDir}/resources/main") + configurations["runtimeClasspath"]

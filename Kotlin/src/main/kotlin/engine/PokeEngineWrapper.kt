@@ -2,137 +2,161 @@ package engine
 
 import config.LoggerConfigs
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import uniffi.poke_engine_ffi.bestMoveMcts
-import uniffi.poke_engine_ffi.debugRoundtripState
-import uniffi.poke_engine_ffi.legalOptions
+import uniffi.poke_engine_ffi.prepareState
 
 /**
- * High-level wrapper around the poke-engine FFI and state converters.
- * Handles the full pipeline: PS JSON → GameState → poke-engine state string → MCTS search.
+ * Decision pipeline built on the versioned state contract.
+ *
+ * This object no longer serializes anything. It forwards everything the client knows — the raw
+ * protocol lines for this battle plus the current `|request|` payload — to the Rust side, which
+ * tracks the battle, applies the request to our own side, fills species-known slots from the
+ * vendored species table and emits the simulator's state string. Every value that had to be
+ * assumed comes back in `degraded` and is logged, so the remaining gaps are visible per turn
+ * instead of being baked silently into the state.
+ *
+ * Mapping the engine's choice back onto Showdown's numbering still happens here, because only
+ * the request knows the order of our move buttons.
  */
-class PokeEngineWrapper {
-    private val psToGameState = PSToGameStateConverter()
-    private val gameStateToPokeEngine = GameStateToPokeEngineConverter()
+object PokeEngineWrapper {
     private var lastStateStr: String? = null
+    private var lastContractJson: String? = null
 
     /**
-     * Takes a Pokémon Showdown request JSON and returns the best move from MCTS analysis.
-     *
-     * @param requestJson The "side", "active", "opponent" fields from PS request
-     * @param timeMsForSearch How many milliseconds to spend searching (default 1000 = 1 second)
-     * @return The best move/switch recommendation as a string (e.g., "move 1", "switch 2")
+     * @param protocolLog Raw Showdown protocol lines for this battle so far.
+     * @param requestJson The `|request|` payload that asks us for a decision.
+     * @param timeMsForSearch Search budget in milliseconds.
+     * @return A Showdown choice (`"move 2"`, `"switch 3"`), or null if no decision could be made.
      */
     fun getBestMove(
+        protocolLog: String,
         requestJson: JsonObject,
         timeMsForSearch: Long = 1000,
     ): String? =
         try {
-            // Convert PS JSON to GameState
-            val gameState = psToGameState.convert(requestJson)
+            val prepared = prepareState(protocolLog, requestJson.toString())
+            lastContractJson = prepared.contractJson.ifEmpty { null }
 
-            // Convert GameState to poke-engine state string
-            val stateStr = gameStateToPokeEngine.convert(gameState)
-            lastStateStr = stateStr
-
-            // Basic sanity-check on the serialized state string to avoid passing clearly invalid
-            // states into the Rust engine (which can panic). The poke-engine format expects
-            // each side to list 6 pokémon separated by '=' followed by the active index, so
-            // require at least 7 '='-separated fields per side (6 pokémon + active index).
-            val parts = stateStr.split("/")
-            if (parts.size < 5) {
-                LoggerConfigs.generalLogger.e { "Invalid state string: not enough '/'-separated sections" }
+            val pipelineError = prepared.error
+            if (pipelineError != null) {
+                LoggerConfigs.generalLogger.e { "State pipeline rejected this turn: $pipelineError" }
                 return null
             }
-            val side1Pieces = parts[0].split("=")
-            val side2Pieces = parts[1].split("=")
-            if (side1Pieces.size < 7 || side2Pieces.size < 7) {
-                LoggerConfigs.generalLogger.e {
-                    "Invalid state string: each side must contain 6 pokemons and an active index (s1=${side1Pieces.size}, s2=${side2Pieces.size})"
+
+            if (prepared.degraded.isNotEmpty()) {
+                LoggerConfigs.battleLogger.i {
+                    "Declared assumptions this turn (${prepared.degraded.size}):"
                 }
-                return null
-            }
-            val activeIndex1 = side1Pieces.getOrNull(6)?.toIntOrNull() ?: -1
-            val activeIndex2 = side2Pieces.getOrNull(6)?.toIntOrNull() ?: -1
-            if (activeIndex1 !in 0..5 || activeIndex2 !in 0..5) {
-                LoggerConfigs.generalLogger.e { "Invalid active index in serialized state (s1=$activeIndex1, s2=$activeIndex2)" }
-                return null
+                prepared.degraded.forEach { assumption ->
+                    LoggerConfigs.battleLogger.i { "  $assumption" }
+                }
             }
 
-            LoggerConfigs.battleLogger.i { "Passed in state str: $stateStr" }
+            val stateStr = prepared.pokeState
+            lastStateStr = stateStr
+            LoggerConfigs.battleLogger.d { "Contract state -> poke-engine (${stateStr.length} chars)" }
 
-            // Validate state string by round-tripping it
-            val roundTrippedStr = debugRoundtripState(stateStr)
-            LoggerConfigs.battleLogger.d { "State round-trip successful" }
-
-            // Get legal options to verify correctness
-            val legalOptions = legalOptions(stateStr)
-            LoggerConfigs.battleLogger.d { "Legal options for side 1: ${legalOptions[0]}" }
-
-            // Run MCTS search
             val searchResult = bestMoveMcts(stateStr, timeMsForSearch.toULong(), 0U)
-            LoggerConfigs.battleLogger.i { "MCTS completed: ${searchResult.iterations} iterations, ${searchResult.sideOne.size} options" }
-            LoggerConfigs.battleLogger.i { "Side One Results: ${searchResult.sideOne.joinToString(", ")}" }
-            LoggerConfigs.battleLogger.i { "Side Two Results: ${searchResult.sideTwo.joinToString(", ")}" }
+            LoggerConfigs.battleLogger.i {
+                "MCTS completed: ${searchResult.iterations} iterations, ${searchResult.sideOne.size} options"
+            }
 
-            // Find best move (highest average score)
             val bestOption = searchResult.sideOne.maxByOrNull { it.averageScore }
-            if (bestOption != null) {
+            if (bestOption == null) {
+                LoggerConfigs.generalLogger.w { "No moves available from MCTS" }
+                null
+            } else {
                 LoggerConfigs.battleLogger.i {
                     "Best move: ${bestOption.moveChoice} (score: ${bestOption.averageScore}, visits: ${bestOption.visits})"
                 }
-                convertEngineChoiceToPS(bestOption.moveChoice, gameState)
-            } else {
-                LoggerConfigs.generalLogger.w { "No moves available from MCTS" }
-                null
+                convertEngineChoiceToPS(bestOption.moveChoice, requestJson)
             }
         } catch (e: Exception) {
-            LoggerConfigs.generalLogger.e(e) { "Error in MCTS search" }
-            try {
-                lastStateStr?.let { java.io.File("/tmp/poke_engine_error_state.txt").writeText(it) }
-                LoggerConfigs.generalLogger.d { "Wrote failing state string to /tmp/poke_engine_error_state.txt" }
-            } catch (ioe: Exception) {
-                LoggerConfigs.generalLogger.e(ioe) { "Failed to write failing state to /tmp" }
-            }
+            LoggerConfigs.generalLogger.e(e) { "Error in state pipeline / MCTS search" }
+            dumpFailingState()
             null
         }
 
     /**
-     * Converts poke-engine's move format to Pokémon Showdown format.
-     * poke-engine returns: "move:MOVENAME" or "switch:1"
-     * PS expects: "move 1" (1-indexed) or "switch 2" (1-indexed)
+     * Converts poke-engine's choice into Pokémon Showdown's numbering.
+     *
+     * poke-engine's own formatting is not Showdown's: a move comes back as a bare id
+     * (`earthquake`, or `earthquake-tera` for the Tera variant in this build) and a switch comes
+     * back as a bare species name (`tinglu`). Older builds used `move:`/`switch:` prefixes, so
+     * those are accepted too.
+     *
+     * Everything is matched against the request's own buttons, so the mapping cannot drift from
+     * what we were actually allowed to click. Exposed for the debug runner to print the mapping.
      */
-    private fun convertEngineChoiceToPS(
+    fun convertEngineChoiceToPS(
         engineChoice: String,
-        gameState: states.GameState,
-    ): String =
-        if (engineChoice.startsWith("switch:")) {
-            val pokemonIndex = engineChoice.substring("switch:".length).toIntOrNull() ?: 0
-            "switch ${pokemonIndex + 1}" // Convert 0-indexed to 1-indexed
-        } else if (engineChoice.startsWith("move:")) {
-            val moveNameRaw = engineChoice.substring("move:".length)
-            val norm = moveNameRaw.filter { it.isLetterOrDigit() }.uppercase()
+        requestJson: JsonObject,
+    ): String {
+        val choice = engineChoice.trim()
 
-            // Search active moves for a matching KnownByName or Known move name
-            val active = gameState.mySide.activePokemon()
-            active.moves.forEachIndexed { idx, mv ->
-                val candidate =
-                    when (mv) {
-                        is states.pokemonstates.MoveState.KnownByName -> mv.name
-                        is states.pokemonstates.MoveState.Known -> mv.move.name
-                        else -> null
-                    }
-                if (candidate != null) {
-                    val candNorm = candidate.filter { it.isLetterOrDigit() }.uppercase()
-                    if (candNorm == norm || candNorm.contains(norm) || norm.contains(candNorm)) {
-                        return "move ${idx + 1}"
-                    }
-                }
+        if (choice.startsWith("switch")) {
+            val target = choice.removePrefix("switch").trim().trimStart(':', ' ').trim()
+            if (target.isNotEmpty() && target.all(Char::isDigit)) {
+                return "switch ${target.toInt() + 1}"
             }
-
-            LoggerConfigs.generalLogger.w { "Could not match engine move '$moveNameRaw' to active moves; returning fallback" }
-            "move 1"
-        } else {
-            LoggerConfigs.generalLogger.w { "Unknown engine choice format: $engineChoice" }
-            "move 1" // Fallback
+            return switchFor(target, requestJson) ?: "switch 1"
         }
+
+        val teraVariant = choice.endsWith("-tera")
+        val moveName = choice.removePrefix("move").removePrefix(":").trim().removeSuffix("-tera")
+        val wantedMove = normalize(moveName)
+
+        val active = requestJson["active"]?.jsonArray?.firstOrNull()?.jsonObject
+        val canTerastallize = active?.get("canTerastallize")?.jsonPrimitive?.content
+
+        active?.get("moves")?.jsonArray?.forEachIndexed { index, element ->
+            val name = element.jsonObject["move"]?.jsonPrimitive?.content
+            if (name != null && normalize(name) == wantedMove) {
+                val useTera = teraVariant && !canTerastallize.isNullOrBlank()
+                return if (useTera) "move ${index + 1} terastallize" else "move ${index + 1}"
+            }
+        }
+
+        switchFor(moveName, requestJson)?.let { return it }
+
+        LoggerConfigs.generalLogger.w {
+            "Could not map engine choice '$engineChoice' to a request slot; falling back to move 1"
+        }
+        return "move 1"
+    }
+
+    private fun switchFor(
+        species: String,
+        requestJson: JsonObject,
+    ): String? {
+        val wanted = normalize(species)
+        if (wanted.isEmpty()) return null
+
+        val team = requestJson["side"]?.jsonObject?.get("pokemon")?.jsonArray ?: return null
+        team.forEachIndexed { index, element ->
+            val details =
+                element.jsonObject["details"]?.jsonPrimitive?.content ?: return@forEachIndexed
+            if (normalize(details.substringBefore(",")) == wanted) {
+                return "switch ${index + 1}"
+            }
+        }
+        return null
+    }
+
+    private fun normalize(name: String): String = name.filter { it.isLetterOrDigit() }.uppercase()
+
+    private fun dumpFailingState() {
+        try {
+            lastStateStr?.let { java.io.File("/tmp/poke_engine_error_state.txt").writeText(it) }
+            lastContractJson?.let { java.io.File("/tmp/poke_engine_error_contract.json").writeText(it) }
+            LoggerConfigs.generalLogger.d {
+                "Wrote failing state to /tmp/poke_engine_error_state.txt and contract to /tmp/poke_engine_error_contract.json"
+            }
+        } catch (ioe: Exception) {
+            LoggerConfigs.generalLogger.e(ioe) { "Failed to dump failing state to /tmp" }
+        }
+    }
 }

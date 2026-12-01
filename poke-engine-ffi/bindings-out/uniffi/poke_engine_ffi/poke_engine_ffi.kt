@@ -795,9 +795,13 @@ internal object IntegrityCheckingUniffiLib {
 
     external fun uniffi_poke_engine_ffi_checksum_func_best_move_mcts(): Int
 
+    external fun uniffi_poke_engine_ffi_checksum_func_contract_version(): Int
+
     external fun uniffi_poke_engine_ffi_checksum_func_debug_roundtrip_state(): Int
 
     external fun uniffi_poke_engine_ffi_checksum_func_legal_options(): Int
+
+    external fun uniffi_poke_engine_ffi_checksum_func_prepare_state(): Int
 
     external fun uniffi_poke_engine_ffi_checksum_func_test_connection(): Int
 
@@ -816,6 +820,8 @@ internal object UniffiLib {
         uniffi_out_err: UniffiRustCallStatus,
     ): RustBuffer.ByValue
 
+    external fun uniffi_poke_engine_ffi_fn_func_contract_version(uniffi_out_err: UniffiRustCallStatus): Int
+
     external fun uniffi_poke_engine_ffi_fn_func_debug_roundtrip_state(
         `stateStr`: RustBuffer.ByValue,
         uniffi_out_err: UniffiRustCallStatus,
@@ -823,6 +829,12 @@ internal object UniffiLib {
 
     external fun uniffi_poke_engine_ffi_fn_func_legal_options(
         `stateStr`: RustBuffer.ByValue,
+        uniffi_out_err: UniffiRustCallStatus,
+    ): RustBuffer.ByValue
+
+    external fun uniffi_poke_engine_ffi_fn_func_prepare_state(
+        `log`: RustBuffer.ByValue,
+        `requestJson`: RustBuffer.ByValue,
         uniffi_out_err: UniffiRustCallStatus,
     ): RustBuffer.ByValue
 
@@ -1045,10 +1057,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_poke_engine_ffi_checksum_func_best_move_mcts() != 54352) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_poke_engine_ffi_checksum_func_contract_version() != 40940) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_poke_engine_ffi_checksum_func_debug_roundtrip_state() != 42766) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_poke_engine_ffi_checksum_func_legal_options() != 41998) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_poke_engine_ffi_checksum_func_prepare_state() != 23801) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_poke_engine_ffi_checksum_func_test_connection() != 46727) {
@@ -1328,6 +1346,55 @@ public object FfiConverterTypeMoveResult : FfiConverterRustBuffer<MoveResult> {
     }
 }
 
+data class PreparedState(
+    /**
+     * State string ready for `best_move_mcts`. Empty when `error` is set.
+     */
+    var `pokeState`: kotlin.String,
+    /**
+     * The canonical contract document this was built from, for logs and replays.
+     */
+    var `contractJson`: kotlin.String,
+    /**
+     * Every value the pipeline had to assume, one line per assumption.
+     */
+    var `degraded`: List<kotlin.String>,
+    var `error`: kotlin.String?,
+) {
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypePreparedState : FfiConverterRustBuffer<PreparedState> {
+    override fun read(buf: ByteBuffer): PreparedState =
+        PreparedState(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+
+    override fun allocationSize(value: PreparedState) =
+        (
+            FfiConverterString.allocationSize(value.`pokeState`) +
+                FfiConverterString.allocationSize(value.`contractJson`) +
+                FfiConverterSequenceString.allocationSize(value.`degraded`) +
+                FfiConverterOptionalString.allocationSize(value.`error`)
+        )
+
+    override fun write(
+        value: PreparedState,
+        buf: ByteBuffer,
+    ) {
+        FfiConverterString.write(value.`pokeState`, buf)
+        FfiConverterString.write(value.`contractJson`, buf)
+        FfiConverterSequenceString.write(value.`degraded`, buf)
+        FfiConverterOptionalString.write(value.`error`, buf)
+    }
+}
+
 data class SearchResult(
     var `sideOne`: List<MoveResult>,
     var `sideTwo`: List<MoveResult>,
@@ -1361,6 +1428,38 @@ public object FfiConverterTypeSearchResult : FfiConverterRustBuffer<SearchResult
         FfiConverterSequenceTypeMoveResult.write(value.`sideOne`, buf)
         FfiConverterSequenceTypeMoveResult.write(value.`sideTwo`, buf)
         FfiConverterLong.write(value.`iterations`, buf)
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalString : FfiConverterRustBuffer<kotlin.String?> {
+    override fun read(buf: ByteBuffer): kotlin.String? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterString.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.String?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterString.allocationSize(value)
+        }
+    }
+
+    override fun write(
+        value: kotlin.String?,
+        buf: ByteBuffer,
+    ) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterString.write(value, buf)
+        }
     }
 }
 
@@ -1475,6 +1574,17 @@ fun `bestMoveMcts`(
     )
 
 /**
+ * The contract version this build speaks, so the client can refuse a mismatch instead of
+ * silently sending a document the Rust side cannot parse.
+ */
+fun `contractVersion`(): kotlin.UInt =
+    FfiConverterUInt.lift(
+        uniffiRustCall { _status ->
+            UniffiLib.uniffi_poke_engine_ffi_fn_func_contract_version(_status)
+        },
+    )
+
+/**
  * Parses `state_str` and immediately re-serializes it. Use this from Kotlin
  * while you're building your state-string converter: if your hand-built
  * string doesn't round-trip cleanly (or poke-engine panics on it), you know
@@ -1497,6 +1607,31 @@ fun `legalOptions`(`stateStr`: kotlin.String): List<List<kotlin.String>> =
     FfiConverterSequenceSequenceString.lift(
         uniffiRustCall { _status ->
             UniffiLib.uniffi_poke_engine_ffi_fn_func_legal_options(FfiConverterString.lower(`stateStr`), _status)
+        },
+    )
+
+/**
+ * Builds a simulator-ready state from everything the client knows.
+ *
+ * - `log`: the raw Showdown protocol lines for this battle so far (public information).
+ * - `request_json`: the `|request|` payload (authoritative private information for our side).
+ *
+ * The pipeline is: buffer the protocol into a contract state, overlay the request on our
+ * side, fill species-known slots from the vendored species table, then serialize. Nothing is
+ * guessed silently: every assumption is returned in `degraded`, and anything the tracker
+ * could not identify comes back as an `error` with the offending slots named.
+ */
+fun `prepareState`(
+    `log`: kotlin.String,
+    `requestJson`: kotlin.String,
+): PreparedState =
+    FfiConverterTypePreparedState.lift(
+        uniffiRustCall { _status ->
+            UniffiLib.uniffi_poke_engine_ffi_fn_func_prepare_state(
+                FfiConverterString.lower(`log`),
+                FfiConverterString.lower(`requestJson`),
+                _status,
+            )
         },
     )
 

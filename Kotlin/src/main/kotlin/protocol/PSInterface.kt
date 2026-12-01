@@ -75,8 +75,8 @@ object PSInterface {
         val parsed = Json.parseToJsonElement(json).jsonObject
 
         val success = parsed["actionsuccess"]?.jsonPrimitive?.boolean ?: false
+        LoggerConfigs.websocketLogger.i { "Login response: $json" }
         if (!success) error("Login failed: ${parsed["message"]}")
-
         return parsed["assertion"]?.jsonPrimitive?.content
             ?: error("Assertion not found in response")
     }

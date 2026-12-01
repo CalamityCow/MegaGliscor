@@ -1,0 +1,25 @@
+|init|battle
+|player|p1|MegaGliscor|266|1500
+|player|p2|calamitycow|school|1500
+|poke|p1|Gliscor, M|
+|poke|p1|Ting-Lu, M|
+|poke|p1|Slowking-Galar, F|
+|poke|p1|Cinderace, M|
+|poke|p1|Corviknight, M|
+|poke|p1|Tyranitar, M|
+|poke|p2|Great Tusk, M|
+|poke|p2|Gholdengo, M|
+|poke|p2|Kingambit, F|
+|poke|p2|Dragapult, M|
+|poke|p2|Clodsire, M|
+|poke|p2|Enamorus, F|
+|teampreview
+|start
+|switch|p1a: Gliscor|Gliscor, M|100/100
+|switch|p2a: Tusk|Great Tusk, M|100/100
+|turn|1
+|move|p1a: Gliscor|Stealth Rock|p2a: Tusk
+|-sidestart|p2: calamitycow|move: Stealth Rock
+|move|p2a: Tusk|Headlong Rush|p1a: Gliscor
+|-damage|p1a: Gliscor|34/100
+|-unboost|p2a: Tusk|def|1

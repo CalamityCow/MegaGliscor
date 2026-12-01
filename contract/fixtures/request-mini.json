@@ -1,0 +1,94 @@
+{
+  "teamPreview": false,
+  "rqid": 3,
+  "active": [
+    {
+      "moves": [
+        { "move": "Stealth Rock", "id": "stealthrock", "pp": 31, "maxpp": 32, "disabled": false },
+        { "move": "Earthquake", "id": "earthquake", "pp": 16, "maxpp": 16, "disabled": false },
+        { "move": "Protect", "id": "protect", "pp": 16, "maxpp": 16, "disabled": false },
+        { "move": "Toxic", "id": "toxic", "pp": 16, "maxpp": 16, "disabled": false }
+      ],
+      "canTerastallize": "Water",
+      "boosts": { "atk": 0, "def": 0, "spa": 0, "spd": 0, "spe": 0 }
+    }
+  ],
+  "side": {
+    "name": "MegaGliscor",
+    "id": "p1",
+    "pokemon": [
+      {
+        "ident": "p1: Gliscor",
+        "details": "Gliscor, M",
+        "condition": "120/353",
+        "active": true,
+        "stats": { "atk": 226, "def": 383, "spa": 113, "spd": 186, "spe": 226 },
+        "baseAbility": "hypercutter",
+        "item": "toxicorb",
+        "ability": "poisonheal",
+        "teraType": "Water"
+      },
+      {
+        "ident": "p1: Ting-Lu",
+        "details": "Ting-Lu, M",
+        "condition": "449/449",
+        "active": false,
+        "stats": { "atk": 256, "def": 317, "spa": 137, "spd": 196, "spe": 123 },
+        "baseAbility": "vesselofruin",
+        "item": "leftovers",
+        "ability": "vesselofruin",
+        "teraType": "Water",
+        "moves": ["Spikes", "Earthquake", "Payback", "Sleep Talk"]
+      },
+      {
+        "ident": "p1: Slowking-Galar",
+        "details": "Slowking-Galar, F",
+        "condition": "396/396",
+        "active": false,
+        "stats": { "atk": 167, "def": 196, "spa": 306, "spd": 306, "spe": 88 },
+        "baseAbility": "curiousmedicine",
+        "item": "shucaberry",
+        "ability": "regenerator",
+        "teraType": "Water",
+        "moves": ["Future Sight", "Sludge Bomb", "Ice Beam", "Chilly Reception"]
+      },
+      {
+        "ident": "p1: Cinderace",
+        "details": "Cinderace, M",
+        "condition": "351/351",
+        "active": false,
+        "stats": { "atk": 295, "def": 186, "spa": 140, "spd": 186, "spe": 374 },
+        "baseAbility": "blaze",
+        "item": "heavydutyboots",
+        "ability": "libero",
+        "teraType": "Fighting",
+        "moves": ["Pyro Ball", "Will-O-Wisp", "U-turn", "Court Change"]
+      },
+      {
+        "ident": "p1: Corviknight",
+        "details": "Corviknight, M",
+        "condition": "363/363",
+        "active": false,
+        "stats": { "atk": 228, "def": 345, "spa": 143, "spd": 216, "spe": 180 },
+        "baseAbility": "pressure",
+        "item": "rockyhelmet",
+        "ability": "pressure",
+        "teraType": "Dragon",
+        "moves": ["Defog", "Brave Bird", "Roost", "U-turn"]
+      },
+      {
+        "ident": "p1: Tyranitar",
+        "details": "Tyranitar, M",
+        "condition": "404/404",
+        "active": false,
+        "stats": { "atk": 336, "def": 256, "spa": 226, "spd": 236, "spe": 158 },
+        "baseAbility": "sandstream",
+        "item": "leftovers",
+        "ability": "sandstream",
+        "teraType": "Flying",
+        "moves": ["Crunch", "Superpower", "Thunder Wave", "Pursuit"]
+      }
+    ]
+  },
+  "opponent": { "name": "calamitycow", "id": "p2" }
+}

@@ -22,7 +22,12 @@ class BattleHandler(
     scope: CoroutineScope,
 ) {
     private var rqid: Int? = null
-    private val engine = PokeEngineWrapper()
+
+    /**
+     * Every protocol line seen in this room. Handed to the Rust state tracker on each decision,
+     * so the contract is rebuilt from first principles rather than mutated in place.
+     */
+    private val protocolLog = StringBuilder()
 
     // PS sends tons of minor protocol messages. These are expected but don't need action yet.
     private val ignoredPrefixes =
@@ -99,6 +104,9 @@ class BattleHandler(
 
     private suspend fun processBatch(msg: PSMessage.RoomMessage) {
         for (line in msg.lines) {
+            if (line.startsWith("|")) {
+                protocolLog.append(line).append('\n')
+            }
             val parts = line.split("|")
             if (parts.size < 2) {
                 // Empty lines or non-protocol noise — ignore silently
@@ -138,14 +146,14 @@ class BattleHandler(
         cmd: String,
         line: String,
     ) {
-//        if (cmd in ignoredPrefixes) {
-//            config.LoggerConfigs.websocketLogger.d { "[$roomId] ignored: $cmd" }
-//        } else {
-        LoggerConfigs.websocketLogger.w { "[$roomId] unknown protocol: $line" }
-//        }
+        if (cmd in ignoredPrefixes) {
+            config.LoggerConfigs.websocketLogger.d { "[$roomId] ignored: $cmd" }
+        } else {
+            LoggerConfigs.websocketLogger.w { "[$roomId] unknown protocol: $line" }
+        }
     }
 
-    private fun handleInit(parts: List<String>) {
+    private suspend fun handleInit(parts: List<String>) {
         val type = parts.getOrNull(2) ?: "unknown"
         LoggerConfigs.battleLogger.i { "Battle $roomId initialized (type: $type)" }
     }
@@ -251,7 +259,9 @@ class BattleHandler(
             active != null -> {
                 LoggerConfigs.battleLogger.i { "Battle $roomId — move request (${active.size} active)" }
                 // Use poke-engine MCTS to find the best move
-                val bestChoice = engine.getBestMove(request)
+                // The whole protocol log is replayed in Rust: the request carries only our side.
+                val bestChoice =
+                    PokeEngineWrapper.getBestMove(protocolLog.toString(), request, timeMsForSearch = 1000)
                 if (bestChoice != null) {
                     sendChoice(bestChoice)
                 } else {

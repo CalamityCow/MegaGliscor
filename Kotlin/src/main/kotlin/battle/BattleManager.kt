@@ -38,7 +38,6 @@ class BattleManager(
         val channel = MessageDistributor.registerRoom(roomId)
         val handler = BattleHandler(roomId, channel, send, scope)
         activeBattles[roomId] = handler
-
         // Clean up when the handler dies
         scope.launch {
             handler.job.join()

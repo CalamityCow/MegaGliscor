@@ -13,6 +13,9 @@ crate-type = ["cdylib", "lib"]
 # reasonable default for singles right now.
 poke-engine = { version = "0.0.48", features = ["terastallization"] }
 uniffi = "0.32"
+# The versioned state contract owns serialization now; the FFI only orchestrates it.
+# Gate B (tests/poke_engine_roundtrip.rs) and Gate D (tests/contract_pipeline.rs) use it too.
+state-contract = { path = "../state-contract" }
 
 # If you'd rather track poke-engine's main branch instead of the crates.io
 # release, swap the line above for:

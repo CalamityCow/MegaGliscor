@@ -1,5 +1,6 @@
 use poke_engine::mcts::perform_mcts;
 use poke_engine::state::State;
+use state_contract::{protocol, request};
 use std::time::Duration;
 
 // Required once per crate when using proc-macro-only (no .udl file) mode.
@@ -101,4 +102,79 @@ pub fn legal_options(state_str: String) -> Vec<Vec<String>> {
 #[uniffi::export]
 pub fn test_connection() -> String {
     "Hello from Rust MegaGliscor engine!".to_string()
+}
+
+// ---------------------------------------------------------------------------
+// State contract pipeline
+// ---------------------------------------------------------------------------
+
+/// The contract version this build speaks, so the client can refuse a mismatch instead of
+/// silently sending a document the Rust side cannot parse.
+#[uniffi::export]
+pub fn contract_version() -> u32 {
+    state_contract::CONTRACT_VERSION
+}
+
+#[derive(uniffi::Record)]
+pub struct PreparedState {
+    /// State string ready for `best_move_mcts`. Empty when `error` is set.
+    pub poke_state: String,
+    /// The canonical contract document this was built from, for logs and replays.
+    pub contract_json: String,
+    /// Every value the pipeline had to assume, one line per assumption.
+    pub degraded: Vec<String>,
+    pub error: Option<String>,
+}
+
+/// Builds a simulator-ready state from everything the client knows.
+///
+/// - `log`: the raw Showdown protocol lines for this battle so far (public information).
+/// - `request_json`: the `|request|` payload (authoritative private information for our side).
+///
+/// The pipeline is: buffer the protocol into a contract state, overlay the request on our
+/// side, fill species-known slots from the vendored species table, then serialize. Nothing is
+/// guessed silently: every assumption is returned in `degraded`, and anything the tracker
+/// could not identify comes back as an `error` with the offending slots named.
+#[uniffi::export]
+pub fn prepare_state(log: String, request_json: String) -> PreparedState {
+    fn fail(message: String) -> PreparedState {
+        PreparedState {
+            poke_state: String::new(),
+            contract_json: String::new(),
+            degraded: Vec::new(),
+            error: Some(message),
+        }
+    }
+
+    let perspective = request::perspective_of(&request_json);
+    let mut state = protocol::parse_log(&log, &perspective);
+
+    if let Err(errors) = request::apply_request(&mut state, &request_json) {
+        return fail(errors.join("; "));
+    }
+
+    let (complete, degraded) = match state.complete() {
+        Ok(pair) => pair,
+        Err(errors) => return fail(errors.join("; ")),
+    };
+
+    let contract_json = match complete.to_canonical_json() {
+        Ok(json) => json,
+        Err(errors) => return fail(errors.join("; ")),
+    };
+
+    match complete.to_poke_engine_state() {
+        Ok(poke_state) => PreparedState {
+            poke_state,
+            contract_json,
+            degraded,
+            error: None,
+        },
+        Err(errors) => PreparedState {
+            poke_state: String::new(),
+            contract_json,
+            degraded,
+            error: Some(errors.join("; ")),
+        },
+    }
 }

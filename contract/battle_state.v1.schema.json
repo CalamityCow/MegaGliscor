@@ -1,0 +1,377 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://megagliscor.local/contract/battle_state.v1.schema.json",
+  "title": "MegaGliscor BattleStateV1",
+  "description": "Versioned battle-state contract shared by the Kotlin client, the Rust engine and the Python training pipeline. Unknown opponent state is representable; determinization is explicit.",
+  "type": "object",
+  "required": ["meta", "sides", "field", "belief"],
+  "additionalProperties": false,
+  "properties": {
+    "meta": { "$ref": "#/$defs/meta" },
+    "sides": {
+      "type": "object",
+      "required": ["one", "two"],
+      "additionalProperties": false,
+      "properties": {
+        "one": { "$ref": "#/$defs/side" },
+        "two": { "$ref": "#/$defs/side" }
+      }
+    },
+    "field": {
+      "type": "object",
+      "required": ["weather", "terrain", "trick_room"],
+      "additionalProperties": false,
+      "properties": {
+        "weather": {
+          "type": "object",
+          "required": ["kind", "turns"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "enum": ["none", "sun", "rain", "sand", "snow"] },
+            "turns": { "type": "integer", "minimum": -1, "maximum": 8 }
+          }
+        },
+        "terrain": {
+          "type": "object",
+          "required": ["kind", "turns"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "enum": ["none", "electric", "grassy", "misty", "psychic"] },
+            "turns": { "type": "integer", "minimum": -1, "maximum": 8 }
+          }
+        },
+        "trick_room": {
+          "type": "object",
+          "required": ["active", "turns"],
+          "additionalProperties": false,
+          "properties": {
+            "active": { "type": "boolean" },
+            "turns": { "type": "integer", "minimum": -1, "maximum": 8 }
+          }
+        }
+      }
+    },
+    "belief": {
+      "type": "object",
+      "required": ["hypotheses"],
+      "additionalProperties": false,
+      "properties": {
+        "hypotheses": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/hypothesis" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "meta": {
+      "type": "object",
+      "required": [
+        "format",
+        "version",
+        "generator",
+        "perspective",
+        "turn",
+        "team_preview",
+        "unparsed"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "format": { "const": "megagliscor.battle_state" },
+        "version": { "const": 1 },
+        "generator": { "type": "string", "minLength": 1 },
+        "perspective": { "enum": ["p1", "p2"], "description": "sides.one is always this seat" },
+        "turn": { "type": "integer", "minimum": 0 },
+        "team_preview": { "type": "boolean" },
+        "unparsed": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Semantic protocol lines the producer could not interpret. Empty is the goal."
+        }
+      }
+    },
+    "hypothesis": {
+      "type": "object",
+      "required": ["weight", "label", "team"],
+      "additionalProperties": false,
+      "properties": {
+        "weight": { "type": "number", "minimum": 0, "maximum": 1 },
+        "label": { "type": ["string", "null"] },
+        "team": { "type": "array", "maxItems": 6, "items": { "$ref": "#/$defs/slot" } }
+      }
+    },
+    "side": {
+      "type": "object",
+      "required": [
+        "player",
+        "name",
+        "active_index",
+        "team",
+        "conditions",
+        "volatile_durations",
+        "substitute_health",
+        "boosts",
+        "wish",
+        "future_sight",
+        "force_switch",
+        "force_trapped",
+        "baton_passing",
+        "shed_tailing",
+        "slow_uturn",
+        "last_used_move"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "player": { "enum": ["p1", "p2"] },
+        "name": { "type": "string" },
+        "active_index": { "type": "integer", "minimum": 0, "maximum": 5 },
+        "team": {
+          "type": "array",
+          "minItems": 6,
+          "maxItems": 6,
+          "items": { "$ref": "#/$defs/slot" }
+        },
+        "conditions": { "$ref": "#/$defs/sideConditions" },
+        "volatile_durations": {
+          "type": "object",
+          "required": ["confusion", "encore", "lockedmove", "slowstart", "taunt", "yawn"],
+          "additionalProperties": false,
+          "properties": {
+            "confusion": { "type": "integer" },
+            "encore": { "type": "integer" },
+            "lockedmove": { "type": "integer" },
+            "slowstart": { "type": "integer" },
+            "taunt": { "type": "integer" },
+            "yawn": { "type": "integer" }
+          }
+        },
+        "substitute_health": { "type": "integer", "minimum": 0 },
+        "boosts": {
+          "type": "object",
+          "required": [
+            "attack",
+            "defense",
+            "special_attack",
+            "special_defense",
+            "speed",
+            "accuracy",
+            "evasion"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "attack": { "type": "integer", "minimum": -6, "maximum": 6 },
+            "defense": { "type": "integer", "minimum": -6, "maximum": 6 },
+            "special_attack": { "type": "integer", "minimum": -6, "maximum": 6 },
+            "special_defense": { "type": "integer", "minimum": -6, "maximum": 6 },
+            "speed": { "type": "integer", "minimum": -6, "maximum": 6 },
+            "accuracy": { "type": "integer", "minimum": -6, "maximum": 6 },
+            "evasion": { "type": "integer", "minimum": -6, "maximum": 6 }
+          }
+        },
+        "wish": {
+          "type": "object",
+          "required": ["turns", "hp"],
+          "additionalProperties": false,
+          "properties": {
+            "turns": { "type": "integer" },
+            "hp": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "future_sight": {
+          "type": "object",
+          "required": ["turns", "user_index"],
+          "additionalProperties": false,
+          "properties": {
+            "turns": { "type": "integer" },
+            "user_index": { "type": "integer", "minimum": 0, "maximum": 5 }
+          }
+        },
+        "force_switch": { "type": "boolean" },
+        "force_trapped": { "type": "boolean" },
+        "baton_passing": { "type": "boolean" },
+        "shed_tailing": { "type": "boolean" },
+        "slow_uturn": { "type": "boolean" },
+        "last_used_move": {
+          "type": "object",
+          "required": ["kind", "index"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "enum": ["none", "move", "switch"] },
+            "index": { "type": ["integer", "null"], "minimum": 0, "maximum": 5 }
+          }
+        }
+      }
+    },
+    "sideConditions": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "One entry per engine side condition, in the order the simulator serializes them.",
+      "required": [
+        "aurora_veil",
+        "crafty_shield",
+        "healing_wish",
+        "light_screen",
+        "lucky_chant",
+        "lunar_dance",
+        "mat_block",
+        "mist",
+        "protect",
+        "quick_guard",
+        "reflect",
+        "safeguard",
+        "spikes",
+        "stealth_rock",
+        "sticky_web",
+        "tailwind",
+        "toxic_count",
+        "toxic_spikes",
+        "wide_guard"
+      ],
+      "properties": {
+        "aurora_veil": { "type": "integer", "minimum": 0 },
+        "crafty_shield": { "type": "integer", "minimum": 0 },
+        "healing_wish": { "type": "integer", "minimum": 0 },
+        "light_screen": { "type": "integer", "minimum": 0 },
+        "lucky_chant": { "type": "integer", "minimum": 0 },
+        "lunar_dance": { "type": "integer", "minimum": 0 },
+        "mat_block": { "type": "integer", "minimum": 0 },
+        "mist": { "type": "integer", "minimum": 0 },
+        "protect": { "type": "integer", "minimum": 0 },
+        "quick_guard": { "type": "integer", "minimum": 0 },
+        "reflect": { "type": "integer", "minimum": 0 },
+        "safeguard": { "type": "integer", "minimum": 0 },
+        "spikes": { "type": "integer", "minimum": 0, "maximum": 3 },
+        "stealth_rock": { "type": "integer", "minimum": 0 },
+        "sticky_web": { "type": "integer", "minimum": 0 },
+        "tailwind": { "type": "integer", "minimum": 0 },
+        "toxic_count": { "type": "integer", "minimum": 0 },
+        "toxic_spikes": { "type": "integer", "minimum": 0, "maximum": 2 },
+        "wide_guard": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "slot": {
+      "oneOf": [
+        { "$ref": "#/$defs/knownPokemon" },
+        { "$ref": "#/$defs/unknownSlot" }
+      ]
+    },
+    "unknownSlot": {
+      "type": "object",
+      "required": ["kind", "species", "nickname", "revealed"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "unknown" },
+        "species": { "type": ["string", "null"] },
+        "nickname": { "type": ["string", "null"] },
+        "revealed": {
+          "type": "object",
+          "required": ["hp_percent", "status", "moves", "item", "ability", "tera_type"],
+          "additionalProperties": false,
+          "properties": {
+            "hp_percent": { "type": ["integer", "null"], "minimum": 0, "maximum": 100 },
+            "status": { "$ref": "#/$defs/status" },
+            "moves": { "type": "array", "items": { "type": "string" } },
+            "item": { "type": ["string", "null"] },
+            "ability": { "type": ["string", "null"] },
+            "tera_type": { "type": ["string", "null"] }
+          }
+        }
+      }
+    },
+    "knownPokemon": {
+      "type": "object",
+      "required": [
+        "kind",
+        "species",
+        "nickname",
+        "level",
+        "types",
+        "base_types",
+        "hp",
+        "max_hp",
+        "ability",
+        "base_ability",
+        "item",
+        "nature",
+        "evs",
+        "stats",
+        "status",
+        "rest_turns",
+        "sleep_turns",
+        "weight_kg",
+        "moves",
+        "mega_evolved",
+        "terastallized",
+        "tera_type"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "known" },
+        "species": { "type": "string", "pattern": "^[a-z0-9]+$" },
+        "nickname": { "type": ["string", "null"] },
+        "level": { "type": "integer", "minimum": 1, "maximum": 100 },
+        "types": { "$ref": "#/$defs/typePair" },
+        "base_types": { "$ref": "#/$defs/typePair" },
+        "hp": { "type": "integer", "minimum": 0 },
+        "max_hp": { "type": "integer", "minimum": 1 },
+        "ability": { "type": "string" },
+        "base_ability": { "type": "string" },
+        "item": { "type": "string" },
+        "nature": { "type": "string" },
+        "evs": {
+          "type": ["array", "null"],
+          "minItems": 6,
+          "maxItems": 6,
+          "items": { "type": "integer", "minimum": 0, "maximum": 252 }
+        },
+        "stats": {
+          "type": "object",
+          "required": ["attack", "defense", "special_attack", "special_defense", "speed"],
+          "additionalProperties": false,
+          "properties": {
+            "attack": { "type": "integer" },
+            "defense": { "type": "integer" },
+            "special_attack": { "type": "integer" },
+            "special_defense": { "type": "integer" },
+            "speed": { "type": "integer" }
+          }
+        },
+        "status": { "$ref": "#/$defs/status" },
+        "rest_turns": { "type": "integer" },
+        "sleep_turns": { "type": "integer" },
+        "weight_kg": { "type": "number", "minimum": 0 },
+        "moves": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "required": ["id", "pp", "disabled", "revealed"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string" },
+              "pp": { "type": "integer", "minimum": 0, "maximum": 64 },
+              "disabled": { "type": "boolean" },
+              "revealed": { "type": "boolean" }
+            }
+          }
+        },
+        "mega_evolved": { "type": "boolean" },
+        "terastallized": { "type": "boolean" },
+        "tera_type": { "type": "string" }
+      }
+    },
+    "typePair": {
+      "type": "object",
+      "required": ["primary", "secondary"],
+      "additionalProperties": false,
+      "properties": {
+        "primary": { "type": "string" },
+        "secondary": { "type": "string" }
+      }
+    },
+    "status": {
+      "enum": ["none", "burn", "sleep", "freeze", "paralyze", "poison", "toxic"]
+    }
+  }
+}

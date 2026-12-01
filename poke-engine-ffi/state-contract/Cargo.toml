@@ -1,0 +1,17 @@
+[package]
+name = "state-contract"
+version = "0.1.0"
+edition = "2021"
+description = "Versioned battle-state contract shared by the Kotlin client, the Rust engine and the Python training pipeline"
+
+[lib]
+name = "state_contract"
+path = "src/lib.rs"
+
+[[bin]]
+name = "battle_state"
+path = "src/bin/battle_state.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
