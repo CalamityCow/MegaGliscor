@@ -31,6 +31,16 @@ def load(path: "str | Path") -> Dict[str, Any]:
 
 
 def validate(document: Dict[str, Any]) -> None:
+    """Checks the contract envelope that Python consumers depend on.
+
+    This is deliberately weaker than the Rust ``validate``: it verifies identity, version,
+    perspective, the three top-level blocks, six slots per side and belief weight totals, so a
+    stale or hand-edited file fails here with a clear message. Per-field ranges stay in Rust,
+    which owns the schema; duplicating them would let the two definitions drift.
+
+    Raises:
+        ContractError: on the first violated invariant.
+    """
     meta = document.get("meta")
     if not isinstance(meta, dict):
         raise ContractError("missing meta block")
@@ -74,7 +84,12 @@ def validate(document: Dict[str, Any]) -> None:
 
 
 def known_species(side: Dict[str, Any]) -> List[str]:
-    """Species ids we are certain about, in team-preview order."""
+    """Species ids we are certain about, in team-preview order.
+
+    Both variants contribute: a known slot always has a species, and an unknown slot has one
+    once team preview (or a switch-in) named it. A slot seen only as "something in the back" is
+    omitted rather than represented by a placeholder.
+    """
     out = []
     for slot in side["team"]:
         if slot["kind"] == "known":
@@ -85,7 +100,12 @@ def known_species(side: Dict[str, Any]) -> List[str]:
 
 
 def revealed_moves(side: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Every (species, move) pair observed on this side, with HP% and status if known."""
+    """Every (species, move) pair observed on this side, with HP% and status if known.
+
+    Returns one flat record per move rather than per Pokémon because that is the shape the
+    training pipeline consumes: move usage is keyed by observation, not by team slot. The
+    ``slot`` field keeps the team-preview index for callers that need to regroup.
+    """
     out = []
     for index, slot in enumerate(side["team"]):
         if slot["kind"] == "known":
@@ -111,5 +131,9 @@ def revealed_moves(side: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 def canonical_dump(document: Dict[str, Any]) -> str:
-    """Compact re-serialization; round-trips to an equal structure."""
+    """Compact re-serialization; round-trips to an equal structure.
+
+    This is *not* byte-identical to Rust's canonical JSON (key order and float formatting are
+    Python's), so it is only used for structural comparisons such as the round-trip test.
+    """
     return json.dumps(document, separators=(",", ":"), ensure_ascii=False)

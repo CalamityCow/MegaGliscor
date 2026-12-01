@@ -14,6 +14,20 @@ import uniffi.poke_engine_ffi.prepareState
  * poke-engine sees. Useful for checking a converter change without playing a game.
  */
 object TestStateSerializer {
+    /**
+     * Runs the whole client-side pipeline and prints each stage's result.
+     *
+     * Stages: `prepareState` (log + request -> contract -> engine string), a byte-comparison
+     * round trip through `debugRoundtripState`, the legal option list, and a preview of how every
+     * option maps back to a Showdown choice. A failure at a specific stage identifies which layer
+     * is wrong without needing a battle.
+     *
+     * Side effects: writes the state string to `/tmp/poke_engine_state.txt`.
+     *
+     * @param requestJsonStr a `|request|` JSON payload
+     * @param protocolLog the battle's raw protocol lines; empty means the tracker sees nothing, so
+     *   only a request describing a full team can succeed
+     */
     fun testRoundTrip(
         requestJsonStr: String,
         protocolLog: String = "",

@@ -9,9 +9,23 @@ import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
+/**
+ * Thin command layer over the Showdown websocket protocol.
+ *
+ * Login is the only multi-step flow: the server pushes `|challstr|`, we POST it with the
+ * account credentials to the login API, and the returned assertion is sent back in `/trn`.
+ * Everything else is a single `|/command` line.
+ *
+ * All functions suspend because they either write to the socket or wait for a global message.
+ */
 object PSInterface {
     /**
      * Connects to the server, logs in, and authenticates the current player session.
+     *
+     * Note that this calls `WebsocketClient.connect()` itself; `main` also connects first so
+     * that [MessageDistributor] is already routing before the `challstr` arrives. Reconnecting
+     * here is harmless because the session assignment is overwritten, but it is what makes this
+     * function usable on its own.
      *
      * @param player The player credentials and connection details.
      */
@@ -28,6 +42,15 @@ object PSInterface {
      * Waits for the first challenge string sent by the server and returns it in login format.
      *
      * @return The parsed challenge string in login format.
+     */
+    /**
+     * Blocks until a `|challstr|` line arrives and returns it as `id|challenge`.
+     *
+     * The `first {}` is the ordering guarantee: the login POST needs the full string, and the
+     * server sends it exactly once per connection.
+     *
+     * @throws NoSuchElementException if the server never sends one (bad endpoint or a proxy
+     *   that strips the frame)
      */
     suspend fun returnChallstr(): String {
         val message =

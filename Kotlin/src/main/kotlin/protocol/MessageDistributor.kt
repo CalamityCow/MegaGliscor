@@ -9,14 +9,28 @@ import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import java.util.concurrent.ConcurrentHashMap
 
+/**
+ * Fan-out from the single websocket stream to per-room channels and global listeners.
+ *
+ * There is exactly one socket, but many consumers: one [battle.BattleHandler] per battle room,
+ * plus [lobby.LobbyHandler] and the login flow for global traffic. This object keeps that routing
+ * in one place and, importantly, registers a battle room on the *first* frame it sees, so the
+ * `|init|battle` line that creates the room is never dropped.
+ *
+ * All maps are concurrent because routing runs on the websocket's IO dispatcher while rooms are
+ * registered from the main coroutine.
+ */
 object MessageDistributor {
+    /** Room id to its buffered channel. A channel exists once the room is registered. */
     private val roomChannels = ConcurrentHashMap<String, Channel<PSMessage.RoomMessage>>()
 
+    /** Backing flow for [globalMessages]; replay 0 because login only cares about new frames. */
     private val _globalMessages =
         MutableSharedFlow<PSMessage.GlobalMessage>(
             replay = 0,
             extraBufferCapacity = 100,
         )
+    /** Read-only view of global batches; collectors must be active before login starts. */
     val globalMessages: SharedFlow<PSMessage.GlobalMessage> = _globalMessages
 
     /** Emitted when we auto-discover a battle room we haven't registered yet. */
@@ -25,8 +39,10 @@ object MessageDistributor {
             replay = 0,
             extraBufferCapacity = 10,
         )
+    /** Room ids discovered from the socket itself, for [battle.BattleManager]'s auto-spawn. */
     val newBattleRooms: SharedFlow<String> = _newBattleRooms
 
+    /** Guards [start] so two callers cannot install two routing collectors. */
     private var started = false
 
     /**
@@ -74,8 +90,10 @@ object MessageDistributor {
 
     /**
      * Registers a room so future battle messages can be delivered to its channel.
-     * If the room is already registered, the existing channel is returned.
-     * This is important because or else the auto-discovery system and normal battle registration would create two channels.
+     *
+     * Put-if-absent rather than `get`-then-`put`: the lobby path and the auto-discovery path can
+     * race for the same room, and two channels would split that battle's messages between two
+     * handlers. The loser's channel is closed so it cannot leak.
      *
      * @param roomId The room identifier to register.
      * @return The channel associated with the room.

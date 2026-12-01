@@ -20,12 +20,18 @@ pub const DECLARED_IV: i32 = 31;
 /// Assumed PP for a move slot we have not seen used (we never see the opponent's PP).
 pub const DECLARED_PP: i8 = 16;
 
+/// One row of the vendored species table.
 #[derive(Debug, Clone, Copy)]
 pub struct Entry {
+    /// Showdown species id, lowercase (`gliscor`, `slowkinggalar`).
     pub species: &'static str,
+    /// Primary and secondary type; mono-type species store `"Typeless"` as the second.
     pub types: [&'static str; 2],
+    /// Base stats in contract order: HP, Atk, Def, SpA, SpD, Spe.
     pub base_stats: [u8; 6],
+    /// Weight in kilograms, for weight-based moves.
     pub weight_kg: f32,
+    /// Primary (slot-0) ability id, upper-case; the only ability this table knows.
     pub ability: &'static str,
 }
 
@@ -42,11 +48,19 @@ pub fn lookup(species: &str) -> Option<Entry> {
     })
 }
 
+/// Gen-9 HP formula for the declared IV/EV spread: `((2*base + IV + EV/4) * level / 100) + level + 10`.
+///
+/// Integer division is intentional and matches the games: the EV term is floored before the
+/// level scaling, so this reproduces Showdown's numbers exactly for a 31/85 spread.
 fn hp_stat(base: u8, level: u8) -> i16 {
     let core = 2 * base as i32 + DECLARED_IV + DECLARED_EV / 4;
     (core * level as i32 / 100 + level as i32 + 10) as i16
 }
 
+/// Gen-9 non-HP stat formula with a neutral nature: `((2*base + IV + EV/4) * level / 100) + 5`.
+///
+/// A neutral nature multiplies by 1.0, so it is omitted; a real set's nature can shift this by
+/// 10%, which is one of the reasons declared stats are a lower bound on accuracy.
 fn other_stat(base: u8, level: u8) -> i16 {
     let core = 2 * base as i32 + DECLARED_IV + DECLARED_EV / 4;
     (core * level as i32 / 100 + 5) as i16
@@ -67,6 +81,10 @@ pub fn declared_stats(entry: &Entry, level: u8) -> (i16, Stats) {
     )
 }
 
+/// Copies a table row's types into the owned contract type.
+///
+/// `TypePair` owns `String`s because a Terastallized Pokémon's typing can differ from the
+/// species row, so the field cannot borrow from the static table.
 fn type_pair(entry: &Entry) -> TypePair {
     TypePair {
         primary: entry.types[0].to_string(),

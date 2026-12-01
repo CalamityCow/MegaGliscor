@@ -6,6 +6,12 @@
 
 use crate::*;
 
+/// Builds a complete (serializable) Pokémon for the sample states.
+///
+/// Stats are fixed at 200 rather than derived from base stats: these samples exist to test the
+/// *shape* of serialization, not the stat formula, and fixed numbers make the golden string
+/// stable across species-table regenerations. `max_hp` and `hp` are separate arguments so a
+/// fainted Pokémon (`hp == 0`) is representable without special-casing.
 fn mon(
     species: &str,
     nickname: Option<&str>,
@@ -61,6 +67,10 @@ fn mon(
     }
 }
 
+/// A side with no team and default conditions, used as the base for both sample states.
+///
+/// `team` is left empty on purpose: [`crate::BattleStateV1::validate`] rejects a side without six
+/// slots, so a caller that forgets to assign a team gets a loud failure rather than a silent one.
 fn empty_side(player: &str, name: &str) -> SideState {
     SideState {
         player: player.to_string(),

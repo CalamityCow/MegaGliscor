@@ -15,15 +15,30 @@ import json
 import sys
 from pathlib import Path
 
+# Repository root, resolved from this file (``contract/tools/gen_dex.py``).
 ROOT = Path(__file__).resolve().parents[2]
+# Generated file; never edited by hand, and never imported by Python.
 OUT = ROOT / "poke-engine-ffi" / "state-contract" / "src" / "dex_gen9.rs"
 
 
 def identifier(name: str) -> str:
+    """Folds a display name to the contract's id alphabet (``"Vessel of Ruin"`` -> ``"VESSELOFRUIN"``).
+
+    Must stay identical to ``choice_id`` in ``state-contract/src/lib.rs``; the table stores
+    ability ids in this form so the Rust side never has to normalise at lookup time.
+    """
     return "".join(c for c in name if c.isalnum()).upper()
 
 
 def main() -> int:
+    """Reads a Showdown ``pokedex.json`` and rewrites ``dex_gen9.rs``.
+
+    Skips entries with ``num <= 0`` (Showdown's markers for non-Pokémon formes and CAP),
+    normalises mono-type species to ``[type, "Typeless"]`` to match the contract's TypePair,
+    prefers the slot-0 ability, and sorts by species id so regeneration is a stable diff.
+
+    Returns 0 on success, 2 when invoked without exactly one path argument.
+    """
     if len(sys.argv) != 2:
         print(__doc__)
         return 2

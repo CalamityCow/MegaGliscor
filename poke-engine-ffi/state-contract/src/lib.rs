@@ -36,6 +36,11 @@ pub mod sample;
 // Document
 // ---------------------------------------------------------------------------
 
+/// One complete battle snapshot, in the contract's version-1 shape.
+///
+/// This is the unit that is serialized to JSON, passed across the FFI boundary, replayed by the
+/// gates, and (after [`BattleStateV1::complete`] or [`BattleStateV1::determinize`]) converted to a
+/// simulator string. `sides.one` is always the perspective seat, not necessarily `p1`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BattleStateV1 {
     pub meta: Meta,
@@ -54,37 +59,59 @@ pub struct Meta {
     pub generator: String,
     /// Which Showdown player seat the state is written from; `sides.one` is this seat.
     pub perspective: String,
+    /// Last `|turn|N` seen, `0` during team preview and before the first turn starts.
     pub turn: u32,
+    /// True while the state describes a team-preview request rather than an ongoing battle.
     pub team_preview: bool,
     /// Semantic protocol lines the producer could not interpret. Empty is the goal: it makes
     /// silent state loss visible instead of invisible.
     pub unparsed: Vec<String>,
 }
 
+/// Both seats. `one` is the perspective seat; [`BattleStateV1::our_side`] resolves the mapping.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Sides {
     pub one: SideState,
     pub two: SideState,
 }
 
+/// Everything the contract tracks about one seat.
+///
+/// Boosts, Substitute and the volatile durations belong to the *active* Pokémon only, matching
+/// poke-engine's model; switching out resets them (see `protocol::SideTrack`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SideState {
+    /// Seat id, `"p1"` or `"p2"`.
     pub player: String,
+    /// Showdown display name; empty until `|player|` is seen.
     pub name: String,
+    /// Index into `team` of the Pokémon currently in play.
     pub active_index: u8,
     /// Exactly six slots, in team-preview order.
     pub team: Vec<PokemonSlot>,
+    /// Hazards and screens on this side of the field.
     pub conditions: SideConditions,
+    /// Turns remaining on volatile statuses that expire (Taunt, Encore, ...).
     pub volatile_durations: VolatileDurations,
+    /// Remaining Substitute HP; `0` when there is no Substitute.
     pub substitute_health: i16,
+    /// Stat stages for the active Pokémon, `-6..=6`.
     pub boosts: Boosts,
+    /// Pending Wish, if any (parsed by the tracker but currently dropped on serialization).
     pub wish: Wish,
+    /// Pending Future Sight, if any (parsed but currently dropped on serialization).
     pub future_sight: FutureSight,
+    /// The server is asking this side to replace a fainted Pokémon.
     pub force_switch: bool,
+    /// This side's active Pokémon cannot switch (trapping ability or move).
     pub force_trapped: bool,
+    /// The incoming Pokémon arrived via Baton Pass, so boosts/Substitute must survive.
     pub baton_passing: bool,
+    /// The incoming Pokémon arrived via Shed Tail (Substitute transferred).
     pub shed_tailing: bool,
+    /// A slow U-turn is pending: the switch happens after the opponent's move.
     pub slow_uturn: bool,
+    /// What the active Pokémon did last, used for Encore/Sleep Talk-style inference.
     pub last_used_move: LastUsedMove,
 }
 
@@ -92,7 +119,9 @@ pub struct SideState {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PokemonSlot {
+    /// Fully known: every field is observed, so the slot can be serialized.
     Known(Pokemon),
+    /// Partially known: only [`Revealed`] facts are certain. Cannot be serialized.
     Unknown(UnknownSlot),
 }
 
@@ -100,18 +129,26 @@ pub enum PokemonSlot {
 pub struct UnknownSlot {
     /// Normalized species id when the Pokémon has been seen, else `None`.
     pub species: Option<String>,
+    /// Showdown nickname, kept for protocol matching; `None` for a slot never seen at all.
     pub nickname: Option<String>,
+    /// The facts we are certain about. Everything else is for the belief layer to fill.
     pub revealed: Revealed,
 }
 
 /// The facts that are certain about an [`UnknownSlot`]. The belief layer conditions on these.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Revealed {
+    /// Remaining HP as a percentage, `None` if the Pokémon has never been on screen.
     pub hp_percent: Option<u8>,
+    /// Visible status, `None` when healthy or unknown.
     pub status: Option<Status>,
+    /// Move ids in the order they were observed, at most four.
     pub moves: Vec<String>,
+    /// Item id once revealed (by `-item`, or by the request for our own side).
     pub item: Option<String>,
+    /// Ability id once revealed by `-ability`.
     pub ability: Option<String>,
+    /// Tera type once `-terastallize` is seen; also implies the Tera has been used.
     pub tera_type: Option<String>,
 }
 
@@ -128,42 +165,67 @@ impl Default for Revealed {
     }
 }
 
+/// A fully known Pokémon: enough to be handed to the simulator.
+///
+/// Field names mirror poke-engine's state layout, because [`BattleStateV1::to_poke_engine_state`]
+/// writes them positionally. Types and species ids are lower-case here and upper-cased only at
+/// serialization time.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Pokemon {
     /// Normalized species id, lowercase alphanumeric (`gliscor`, `tinglu`, `slowkinggalar`).
     pub species: String,
+    /// Showdown nickname for logs; the simulator identifies the Pokémon by [`Pokemon::species`].
     pub nickname: Option<String>,
+    /// Level, `1..=100`. Formats without explicit levels use 100.
     pub level: u8,
+    /// Current (possibly Tera-modified) typing.
     pub types: TypePair,
+    /// Original typing before Terastallization, needed to reverse it.
     pub base_types: TypePair,
+    /// Current HP in absolute points, `0..=max_hp`.
     pub hp: i16,
+    /// Maximum HP computed from the spread, or taken from the request for our side.
     pub max_hp: i16,
     /// Normalized ability id, `NONE` when unknown to the engine.
     pub ability: String,
+    /// Ability before any in-battle change (e.g. Skill Swap); same as `ability` for now.
     pub base_ability: String,
+    /// Normalized item id, `NONE` when none or consumed.
     pub item: String,
+    /// Nature name, upper-case (`SERIOUS` when the spread is only declared).
     pub nature: String,
     /// `None` means "use the engine default spread".
     pub evs: Option<[u8; 6]>,
+    /// Final stat values the simulator uses for damage and speed.
     pub stats: Stats,
+    /// Major status condition; `Status::None` when healthy.
     pub status: Status,
+    /// Sleep counter, `0` when awake. Kept for the simulator's sleep handling.
     pub rest_turns: i8,
+    /// Sleep counter for a Pokémon put to sleep by Rest; `0` otherwise.
     pub sleep_turns: i8,
+    /// Weight in kilograms, used by Low Kick and Heavy Slam.
     pub weight_kg: f32,
     /// Always four entries; `id == "NONE"` for an empty slot.
     pub moves: Vec<MoveState>,
+    /// Mega Evolution flag (gen 6/7); always false in gen 9.
     pub mega_evolved: bool,
+    /// Whether this Pokémon has Terastallized.
     pub terastallized: bool,
+    /// Tera type; the primary type when never Terastallized.
     pub tera_type: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// A Pokémon's two type slots. `secondary` is the literal `"Typeless"` for mono-type species,
+/// matching Showdown's internal representation rather than an empty string.
 pub struct TypePair {
     pub primary: String,
     pub secondary: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Final (post-EV/nature/level) stat values, not base stats. HP is separate on [`Pokemon`].
 pub struct Stats {
     pub attack: i16,
     pub defense: i16,
@@ -173,10 +235,16 @@ pub struct Stats {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// One of the four move slots.
+///
+/// The simulator requires exactly four entries; a slot we know nothing about is represented by
+/// `id: "NONE"`, `pp: 0` rather than by omitting the entry.
 pub struct MoveState {
     /// Normalized choice id, uppercase alphanumeric (`PSYCHIC`, `HIDDENPOWERFIRE70`).
     pub id: String,
+    /// Remaining PP. The opponent's PP is never observable, so 16 is declared for them.
     pub pp: i8,
+    /// Whether the move is currently disabled (Disable, Torment, Choice lock).
     pub disabled: bool,
     /// False for a move the opponent has not been seen using.
     pub revealed: bool,
@@ -185,12 +253,19 @@ pub struct MoveState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
+    /// Healthy.
     None,
+    /// Burned: halved Attack, chip damage each turn.
     Burn,
+    /// Asleep: cannot move until the sleep counter expires.
     Sleep,
+    /// Frozen: cannot move until thawed.
     Freeze,
+    /// Paralyzed: halved Speed and a chance to lose the turn.
     Paralyze,
+    /// Regular poison.
     Poison,
+    /// Badly poisoned: damage escalates with `toxic_count`.
     Toxic,
 }
 
@@ -211,6 +286,7 @@ impl Status {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Stat stages, each clamped to `-6..=6`. Only meaningful for the active Pokémon.
 pub struct Boosts {
     pub attack: i8,
     pub defense: i8,
@@ -236,25 +312,50 @@ impl Default for Boosts {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Hazards and screens on one side.
+///
+/// The unit is not uniform, which is why every field is documented: hazards count *layers*
+/// (Spikes 0-3, Toxic Spikes 0-2), timed effects count *turns remaining* (screens 5, Tailwind 4),
+/// simple flags are 0/1, and `toxic_count` counts how many times a badly-poisoned Pokémon on this
+/// side has been on the field. Serialization writes them in this exact order.
 pub struct SideConditions {
+    /// Turns of Aurora Veil remaining.
     pub aurora_veil: i8,
+    /// Turns of Crafty Shield remaining.
     pub crafty_shield: i8,
+    /// Turns until a Healing Wish takes effect.
     pub healing_wish: i8,
+    /// Turns of Light Screen remaining.
     pub light_screen: i8,
+    /// Turns of Lucky Chant remaining.
     pub lucky_chant: i8,
+    /// Turns of Lunar Dance remaining.
     pub lunar_dance: i8,
+    /// Turns of Mat Block remaining.
     pub mat_block: i8,
+    /// Turns of Mist remaining.
     pub mist: i8,
+    /// Turns of Protect remaining (only meaningful immediately after use).
     pub protect: i8,
+    /// Turns of Quick Guard remaining.
     pub quick_guard: i8,
+    /// Turns of Reflect remaining.
     pub reflect: i8,
+    /// Turns of Safeguard remaining.
     pub safeguard: i8,
+    /// Spikes layers, 0-3.
     pub spikes: i8,
+    /// Stealth Rock present (0/1).
     pub stealth_rock: i8,
+    /// Sticky Web present (0/1).
     pub sticky_web: i8,
+    /// Turns of Tailwind remaining.
     pub tailwind: i8,
+    /// Badly-poisoned turn counter for this side.
     pub toxic_count: i8,
+    /// Toxic Spikes layers, 0-2.
     pub toxic_spikes: i8,
+    /// Turns of Wide Guard remaining.
     pub wide_guard: i8,
 }
 
@@ -285,6 +386,10 @@ impl Default for SideConditions {
 }
 
 impl SideConditions {
+    /// Semicolon-joins the fields in poke-engine's expected order.
+    ///
+    /// The order is positional, not named, so it must stay in lockstep with the field order in
+    /// the engine's own `SideConditions`; Gate A's 29-field check catches a reorder.
     fn poke_serialize(&self) -> String {
         format!(
             "{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{}",
@@ -312,12 +417,22 @@ impl SideConditions {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Turns remaining on the volatile statuses the engine models explicitly.
+///
+/// Most volatile statuses are not tracked yet (see the protocol module's honest limitation
+/// list); these are the ones the simulator needs a countdown for.
 pub struct VolatileDurations {
+    /// Turns of confusion remaining.
     pub confusion: i8,
+    /// Turns of Encore remaining.
     pub encore: i8,
+    /// Turns of a locked move (Outrage, Petal Dance) remaining.
     pub lockedmove: i8,
+    /// Turns of Slow Start remaining.
     pub slowstart: i8,
+    /// Turns of Taunt remaining.
     pub taunt: i8,
+    /// Turns until Yawn puts the target to sleep.
     pub yawn: i8,
 }
 
@@ -337,8 +452,11 @@ impl Default for VolatileDurations {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LastUsedMoveKind {
+    /// Nothing used yet (start of battle, or the information was not tracked).
     None,
+    /// Last action was a move; `index` is the move slot.
     Move,
+    /// Last action was a switch; `index` is the team slot.
     Switch,
 }
 
@@ -359,6 +477,10 @@ impl Default for LastUsedMove {
 }
 
 impl LastUsedMove {
+    /// Formats the field as `move:N` / `switch:N` / `move:none`.
+    ///
+    /// The index is validated rather than clamped: a `Move` entry with no index is a tracker bug
+    /// that would otherwise become a silent `move:0` in the simulator and change the search.
     fn poke_serialize(&self) -> Result<String, String> {
         match (self.kind, self.index) {
             (LastUsedMoveKind::None, _) => Ok("move:none".to_string()),
@@ -371,6 +493,7 @@ impl LastUsedMove {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// A pending Wish. `turns` counts down to the heal; `hp` is the amount that will be restored.
 pub struct Wish {
     pub turns: i8,
     pub hp: i16,
@@ -383,6 +506,8 @@ impl Default for Wish {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// A pending Future Sight. `user_index` is the team slot of the Pokémon that used it, because
+/// the damage is calculated from that Pokémon's stats, not the current active's.
 pub struct FutureSight {
     pub turns: i8,
     pub user_index: u8,
@@ -398,6 +523,7 @@ impl Default for FutureSight {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Global field conditions shared by both sides.
 pub struct FieldState {
     pub weather: Weather,
     pub terrain: Terrain,
@@ -407,14 +533,20 @@ pub struct FieldState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WeatherKind {
+    /// No weather.
     None,
+    /// Harsh sunlight.
     Sun,
+    /// Rain.
     Rain,
+    /// Sandstorm.
     Sand,
+    /// Snow (gen 9's replacement for hail).
     Snow,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Current weather and its remaining duration.
 pub struct Weather {
     pub kind: WeatherKind,
     /// `-1` for an indefinite or inactive weather.
@@ -424,20 +556,28 @@ pub struct Weather {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TerrainKind {
+    /// No terrain.
     None,
+    /// Electric Terrain: grounded Pokémon cannot sleep, Electric moves boosted.
     Electric,
+    /// Grassy Terrain: healing and Grass-move boost.
     Grassy,
+    /// Misty Terrain: status prevention for grounded Pokémon.
     Misty,
+    /// Psychic Terrain: priority blocking and Psychic-move boost.
     Psychic,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Current terrain and its remaining duration (0 when there is none).
 pub struct Terrain {
     pub kind: TerrainKind,
     pub turns: i8,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Trick Room state. `active` is redundant with `turns > 0` but is kept because the protocol
+/// distinguishes an explicit end from a countdown reaching zero.
 pub struct TrickRoom {
     pub active: bool,
     pub turns: i8,
@@ -455,6 +595,8 @@ impl Default for TrickRoom {
 /// Weighted opponent hypotheses. Empty when the opponent's team is fully known to us.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Belief {
+    /// Opponent hypotheses, weighted. Empty means "no belief yet" — the current live client
+    /// always sends this, so the search runs on a single declared set.
     pub hypotheses: Vec<Hypothesis>,
 }
 
@@ -470,6 +612,7 @@ impl Default for Belief {
 pub struct Hypothesis {
     /// Probability mass, in `0.0..=1.0`; the set must sum to 1 when non-empty.
     pub weight: f32,
+    /// Human-readable source of the hypothesis (`"smogon-usage-2025-11"`, `"revealed-only"`).
     pub label: Option<String>,
     /// Determinization of the opponent's six slots, in team-preview order.
     pub team: Vec<PokemonSlot>,
@@ -480,6 +623,11 @@ pub struct Hypothesis {
 // ---------------------------------------------------------------------------
 
 impl BattleStateV1 {
+    /// Parses a contract document from JSON.
+    ///
+    /// Only checks that the shape matches this version's Rust types; semantic checks
+    /// ([`BattleStateV1::validate`]) are separate so a caller can parse first and report all
+    /// problems at once instead of failing on the first bad field.
     pub fn from_json(text: &str) -> Result<Self, String> {
         serde_json::from_str(text).map_err(|e| format!("contract parse error: {e}"))
     }
@@ -491,6 +639,11 @@ impl BattleStateV1 {
         serde_json::to_string(self).map_err(|e| vec![format!("contract serialize error: {e}")])
     }
 
+    /// Checks every invariant the contract relies on, accumulating all violations.
+    ///
+    /// Returning the whole list (rather than the first error) is deliberate: a tracking bug
+    /// usually shows up in several fields at once, and one run should identify all of them. It
+    /// also underpins the gates, which assert that a derived state validates.
     pub fn validate(&self) -> Result<(), Vec<String>> {
         let mut errs = Vec::new();
 
@@ -707,6 +860,12 @@ impl BattleStateV1 {
     }
 }
 
+/// Overwrites a hypothesized Pokémon with the facts we actually observed.
+///
+/// Used by [`BattleStateV1::determinize`]: the hypothesis supplies the unobservable parts (EVs,
+/// nature, unrevealed moves), while HP%, status, item, ability, Tera and revealed moves must come
+/// from the battle. Revealed moves are written into their observed slots so the engine's move
+/// indices keep matching `last_used_move`.
 fn apply_revealed(p: &mut Pokemon, r: &Revealed) {
     if let Some(pct) = r.hp_percent {
         let pct = pct.min(100) as i32;
@@ -735,6 +894,9 @@ fn apply_revealed(p: &mut Pokemon, r: &Revealed) {
     }
 }
 
+/// Validates one side's structure: team size, active index, boost ranges, hazard counts and the
+/// per-Pokémon invariants. `label` prefixes every message with a path like `sides.one.team[2]`,
+/// so a caller can point at the offending slot.
 fn validate_side(label: &str, side: &SideState, errs: &mut Vec<String>) {
     if side.team.len() != 6 {
         errs.push(format!("{label}.team must have exactly 6 slots, got {}", side.team.len()));
@@ -789,6 +951,11 @@ fn validate_side(label: &str, side: &SideState, errs: &mut Vec<String>) {
     }
 }
 
+/// Validates the fields of a known Pokémon that the simulator will trust.
+///
+/// The checks are the ones whose violation produces a *silently different search* rather than a
+/// crash: HP outside `0..=max_hp`, stats that are zero, a move list that is not four long, PP
+/// outside the engine's range, or EVs above 252.
 fn validate_pokemon(label: &str, p: &Pokemon, errs: &mut Vec<String>) {
     if p.species.is_empty() {
         errs.push(format!("{label}.species is empty"));
@@ -827,6 +994,7 @@ fn validate_pokemon(label: &str, p: &Pokemon, errs: &mut Vec<String>) {
 }
 
 impl SideConditions {
+    /// Field name/value pairs, used only to produce readable validation errors.
     fn as_pairs(&self) -> Vec<(&'static str, i8)> {
         vec![
             ("aurora_veil", self.aurora_veil),
@@ -877,6 +1045,11 @@ fn poke_terrain_token(kind: TerrainKind) -> &'static str {
     }
 }
 
+/// Serializes one side into poke-engine's `=`-delimited side record.
+///
+/// Layout: six Pokémon records, then active index, side conditions, a volatile bitset (always
+/// empty today), volatile durations, Substitute HP, seven boosts, Wish, Future Sight, the four
+/// switch flags, last-used move and the slow-U-turn flag. Field count is asserted by Gate A.
 fn poke_side(side: &SideState) -> Result<String, Vec<String>> {
     let mut fields: Vec<String> = Vec::with_capacity(29);
 
@@ -933,6 +1106,11 @@ fn poke_side(side: &SideState) -> Result<String, Vec<String>> {
     Ok(fields.join("="))
 }
 
+/// Serializes one Pokémon into poke-engine's `,`-delimited record.
+///
+/// Two normalizations matter: ids are upper-cased (the engine's canonical spelling) and a `None`
+/// EV spread is materialized as the engine's own 85-everywhere default, so our output is
+/// byte-identical to what `State::deserialize(...).serialize()` would produce.
 fn poke_pokemon(p: &Pokemon) -> String {
     // `None` means "the engine's default spread". poke-engine expands that to an explicit
     // 85-in-every-stat spread when it normalizes, so we materialize the same values here and

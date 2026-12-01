@@ -22,7 +22,15 @@ import uniffi.poke_engine_ffi.prepareState
  * the request knows the order of our move buttons.
  */
 object PokeEngineWrapper {
+    /**
+     * Last state string handed to the engine, kept only so [dumpFailingState] can save it.
+     *
+     * `null` until the first successful [prepareState]; overwritten every turn, so a crash dump
+     * always describes the decision that just failed.
+     */
     private var lastStateStr: String? = null
+
+    /** Last canonical contract JSON, saved alongside [lastStateStr] for post-mortem inspection. */
     private var lastContractJson: String? = null
 
     /**
@@ -90,6 +98,11 @@ object PokeEngineWrapper {
      *
      * Everything is matched against the request's own buttons, so the mapping cannot drift from
      * what we were actually allowed to click. Exposed for the debug runner to print the mapping.
+     *
+     * @param engineChoice the engine's move/switch identifier
+     * @param requestJson the request that produced the legal options
+     * @return a Showdown choice (`"move 2"`, `"move 2 terastallize"`, `"switch 3"`); falls back
+     *   to `"move 1"` if nothing matches, because sending *something* legal beats timing out
      */
     fun convertEngineChoiceToPS(
         engineChoice: String,
@@ -98,7 +111,12 @@ object PokeEngineWrapper {
         val choice = engineChoice.trim()
 
         if (choice.startsWith("switch")) {
-            val target = choice.removePrefix("switch").trim().trimStart(':', ' ').trim()
+            val target =
+                choice
+                    .removePrefix("switch")
+                    .trim()
+                    .trimStart(':', ' ')
+                    .trim()
             if (target.isNotEmpty() && target.all(Char::isDigit)) {
                 return "switch ${target.toInt() + 1}"
             }
@@ -106,7 +124,12 @@ object PokeEngineWrapper {
         }
 
         val teraVariant = choice.endsWith("-tera")
-        val moveName = choice.removePrefix("move").removePrefix(":").trim().removeSuffix("-tera")
+        val moveName =
+            choice
+                .removePrefix("move")
+                .removePrefix(":")
+                .trim()
+                .removeSuffix("-tera")
         val wantedMove = normalize(moveName)
 
         val active = requestJson["active"]?.jsonArray?.firstOrNull()?.jsonObject
@@ -128,6 +151,15 @@ object PokeEngineWrapper {
         return "move 1"
     }
 
+    /**
+     * Finds the Showdown switch number for a species the engine named.
+     *
+     * poke-engine identifies a switch by species id, while Showdown numbers team slots. The
+     * request's `side.pokemon` array is in team order, so the index there is the number to send.
+     * Nicknames are ignored: the species is `details` before the first comma.
+     *
+     * @return `"switch N"`, or `null` when the species is not on our team
+     */
     private fun switchFor(
         species: String,
         requestJson: JsonObject,
@@ -146,8 +178,20 @@ object PokeEngineWrapper {
         return null
     }
 
+    /**
+     * Folds a Showdown name to the alphabet the engine's ids use.
+     *
+     * Strips spaces, hyphens and punctuation and upper-cases, matching Rust's `choice_id`:
+     * `"Will-O-Wisp"` and `"willowisp"` both become `"WILLOWISP"`.
+     */
     private fun normalize(name: String): String = name.filter { it.isLetterOrDigit() }.uppercase()
 
+    /**
+     * Writes the last state and contract JSON to `/tmp` after a pipeline or search failure.
+     *
+     * Best-effort: a failure while dumping is logged, never rethrown, so the original error is
+     * the one the caller sees.
+     */
     private fun dumpFailingState() {
         try {
             lastStateStr?.let { java.io.File("/tmp/poke_engine_error_state.txt").writeText(it) }

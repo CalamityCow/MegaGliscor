@@ -1,3 +1,15 @@
+//! Kotlin-facing bridge over `poke-engine` and the state contract.
+//!
+//! Two layers live here:
+//!
+//! 1. raw engine access ([`best_move_mcts`], [`legal_options`], [`debug_roundtrip_state`]) for
+//!    debugging and experiments;
+//! 2. the production pipeline ([`prepare_state`]), which turns a protocol log plus a request
+//!    into a simulator-ready string and reports every assumption it made.
+//!
+//! Everything here runs synchronously on the caller's thread; there is no background search or
+//! state cache, so each call re-deserializes the state.
+
 use poke_engine::mcts::perform_mcts;
 use poke_engine::state::State;
 use state_contract::{protocol, request};
@@ -6,17 +18,33 @@ use std::time::Duration;
 // Required once per crate when using proc-macro-only (no .udl file) mode.
 uniffi::setup_scaffolding!();
 
+/// One root option's search statistics, as returned to Kotlin.
+///
+/// `average_score` is the mean evaluation of lines through this option and `visits` is how many
+/// iterations explored it. The Kotlin client currently ranks by `average_score`; visit count is
+/// the more standard DUCT statistic and is exposed so that policy can change without an FFI
+/// change.
 #[derive(uniffi::Record)]
 pub struct MoveResult {
+    /// Engine choice string: a bare move id (`earthquake`, `stealthrock-tera`) or species id.
     pub move_choice: String,
+    /// Mean evaluation of this option's subtree, from side one's point of view.
     pub average_score: f32,
+    /// Number of MCTS iterations that visited this root option.
     pub visits: i64,
 }
 
+/// The full root breakdown of one MCTS run.
+///
+/// Both sides are returned because the engine searches them jointly (DUCT): side two's numbers
+/// are a model of the opponent's likely replies, not a recommendation for them.
 #[derive(uniffi::Record)]
 pub struct SearchResult {
+    /// Our options, one entry per legal move/switch.
     pub side_one: Vec<MoveResult>,
+    /// The opponent's options under the same search, for analysis only.
     pub side_two: Vec<MoveResult>,
+    /// Total iterations performed (useful when searching by time, to see the budget used).
     pub iterations: i64,
 }
 
@@ -24,6 +52,9 @@ pub struct SearchResult {
 /// returns per-move average score + visit counts for BOTH sides (side_two's
 /// numbers are informative but you'll generally only act on side_one's,
 /// unless you're using this to also model what the opponent is likely to do).
+///
+/// Cost: one call allocates a full `State` from the string and runs the search on the calling
+/// thread, so Kotlin must not issue concurrent calls for the same engine state.
 ///
 /// - `time_ms`: soft time budget for the search.
 /// - `iterations`: if nonzero, search this many iterations instead of by
@@ -98,7 +129,8 @@ pub fn legal_options(state_str: String) -> Vec<Vec<String>> {
 }
 
 
-// basic test case
+/// Trivial export used by the Kotlin `Tests.connectionTest` smoke check to prove the dylib loads
+/// and the UniFFI bridge is wired, before any state is involved.
 #[uniffi::export]
 pub fn test_connection() -> String {
     "Hello from Rust MegaGliscor engine!".to_string()

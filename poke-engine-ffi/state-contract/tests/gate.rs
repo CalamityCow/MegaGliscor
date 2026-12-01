@@ -7,6 +7,8 @@
 use state_contract::{protocol, sample, PokemonSlot, WeatherKind};
 use std::path::PathBuf;
 
+/// Reads a fixture from `contract/fixtures`, resolved relative to this crate rather than the
+/// process's working directory, so `cargo test` works from any directory.
 fn fixture(name: &str) -> String {
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     path.pop(); // state-contract -> poke-engine-ffi
@@ -135,9 +137,16 @@ fn gate_a_poke_string_has_the_documented_shape() {
     assert!(poke.ends_with("false"), "team_preview flag terminates the string");
 }
 
+/// Uniform read access to a slot, whether it has been completed or is still unknown.
+///
+/// The gate needs to assert on facts (species, HP%, revealed moves) that live in different
+/// places depending on the variant, and it must not force completion just to inspect them.
 trait SlotExt {
+    /// Species id, if either the known Pokémon or the unknown slot carries one.
     fn species(&self) -> Option<&str>;
+    /// HP as a rounded percentage; computed from absolute HP for known slots.
     fn hp_percent(&self) -> Option<u8>;
+    /// Move ids in slot order (all four for known slots, observed ones for unknown slots).
     fn revealed_moves(&self) -> Vec<String>;
 }
 

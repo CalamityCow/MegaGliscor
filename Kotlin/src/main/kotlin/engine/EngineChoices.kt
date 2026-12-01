@@ -1,6 +1,13 @@
 package engine
 
-// Auto-generated full list of poke-engine Choices identifiers.
+/**
+ * Every move identifier poke-engine can emit from this build.
+ *
+ * Generated once from the engine's `Choice` grammar and pasted in, so it is a static snapshot:
+ * a move added upstream is missing here until this list is regenerated. Kept as a set for
+ * membership checks when validating an engine choice before mapping it back to a request slot.
+ * Entries are upper-case alphanumerics (`UTURN`, `WILLOWISP`), matching `choice_id` in Rust.
+ */
 object EngineChoices {
     val VALID: Set<String> = setOf(
 "ABSORB",

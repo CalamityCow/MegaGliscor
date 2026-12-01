@@ -1,6 +1,30 @@
+/**
+ * Converts human-readable pokepaste text into the packed team string Showdown's `/utm` expects.
+ *
+ * A pokepaste block looks like:
+ * ```
+ * Gliscor @ Toxic Orb
+ * Ability: Poison Heal
+ * EVs: 244 HP / 8 Def / 252 Spe
+ * Jolly Nature
+ * - Earthquake
+ * ```
+ * The packed form is pipe-delimited (`nickname|species|item|ability|moves|nature|evs|gender|ivs|...`)
+ * with each Pokémon terminated by `]`. Showdown silently rejects a malformed packed team, which
+ * makes this converter worth testing in isolation.
+ */
 object TeamManagement {
+    /** Canonical stat order used by both the paste parser and the packed EV/IV fields. */
     private val STAT_ORDER = listOf("HP", "Atk", "Def", "SpA", "SpD", "Spe")
 
+    /**
+     * The first line of a paste block, split into its parts.
+     *
+     * @property nickname Display name; empty for an unnamed Pokémon.
+     * @property species Actual species name (`""` when the display name *is* the species).
+     * @property item Item id, already normalised, or `""` when no `@ item` was given.
+     * @property gender `"M"`/`"F"`, or `""` when the paste does not specify one.
+     */
     private data class NameInfo(
         val nickname: String,
         val species: String,
@@ -8,6 +32,7 @@ object TeamManagement {
         val gender: String,
     )
 
+    /** One fully parsed Pokémon, ready to be packed. */
     private data class PokemonSet(
         val nickname: String,
         val species: String,
@@ -22,10 +47,14 @@ object TeamManagement {
     )
 
     /**
-     * Converts a pokepaste string to a packed string format.
+     * Converts a whole pokepaste document to a packed team string.
      *
-     * @param content the string of the team to be converted
-     * @return the final packed string
+     * Blocks are separated by blank lines; the trailing `]` that [PokemonSet.toPackedString]
+     * appends per Pokémon is stripped from the final result because `/utm` takes the team as one
+     * string without a terminator.
+     *
+     * @param content the raw pokepaste text, one block per Pokémon
+     * @return the packed team string suitable for `|/utm`
      */
     fun pokepasteToPackedString(content: String): String {
         val blocks =
@@ -43,6 +72,16 @@ object TeamManagement {
         ).removeSuffix("]")
     }
 
+    /**
+     * Reads a pokepaste from the JVM classpath and packs it.
+     *
+     * Tries the absolute classpath first, then the thread context classloader, because Gradle's
+     * run task and a packaged jar resolve resources differently.
+     *
+     * @param resourcePath classpath path, with or without a leading `/`
+     * @return the packed team string
+     * @throws IllegalStateException when the resource does not exist
+     */
     fun pokepasteToPackedStringFromResource(resourcePath: String): String {
         val path = resourcePath.removePrefix("/")
         val stream =
@@ -53,6 +92,11 @@ object TeamManagement {
         return pokepasteToPackedString(content)
     }
 
+    /**
+     * Parses one Pokémon block (first line plus the remaining detail lines).
+     *
+     * @param block the block's non-empty, trimmed lines joined by `\n`
+     */
     private fun parseBlock(block: String): PokemonSet {
         val lines = block.lines().map { it.trim() }.filter { it.isNotEmpty() }
         val nameInfo = parseFirstLine(lines.firstOrNull() ?: "")
@@ -71,6 +115,12 @@ object TeamManagement {
         )
     }
 
+    /**
+     * Parses `Nickname (Species) (F) @ Item` into its components.
+     *
+     * The item is separated by the *last* `" @ "`, so a nickname containing an `@` still parses.
+     * Gender and species annotations are optional and stripped right-to-left.
+     */
     private fun parseFirstLine(line: String): NameInfo {
         val atIndex = line.lastIndexOf(" @ ")
         val namePart = if (atIndex >= 0) line.substring(0, atIndex).trim() else line
@@ -82,6 +132,11 @@ object TeamManagement {
         return NameInfo(nickname, species, item, gender)
     }
 
+    /**
+     * Strips a trailing `(M)`/`(F)` marker.
+     *
+     * @return the name without the marker, and the marker itself (`""` when absent)
+     */
     private fun extractGender(namePart: String): Pair<String, String> {
         val match = Regex("""(.+) \((M|F)\)$""").find(namePart)
         return if (match != null) {
@@ -91,6 +146,15 @@ object TeamManagement {
         }
     }
 
+    /**
+     * Splits `Nickname (Species)` into its two names.
+     *
+     * If the parenthesised name equals the nickname (Showdown writes `Gliscor (Gliscor)` for an
+     * unnamed Pokémon in some exports), the species is treated as absent so the packed form does
+     * not repeat it.
+     *
+     * @return `(nickname, species)`, with `""` for whichever part was not written
+     */
     private fun extractNicknameAndSpecies(name: String): Pair<String, String> {
         val match = Regex("""(.+) \((.+)\)$""").find(name)
         return if (match != null) {
@@ -102,6 +166,7 @@ object TeamManagement {
         }
     }
 
+    /** The optional detail lines of a paste block, with Showdown's defaults filled in. */
     private data class Details(
         val ability: String = "",
         val nature: String = "",
@@ -111,6 +176,13 @@ object TeamManagement {
         val moves: List<String> = emptyList(),
     )
 
+    /**
+     * Parses ability, Tera type, EVs, IVs, nature and moves from a block's body.
+     *
+     * Defaults match Showdown's: 0 EVs, 31 IVs, no nature (the server then picks a neutral
+     * one). Lines are matched by prefix, so unrecognised lines (level, shiny, happiness) are
+     * ignored rather than failing the parse.
+     */
     private fun parseDetails(lines: List<String>): Details {
         val evs = STAT_ORDER.associateWith { 0 }.toMutableMap()
         val ivs = STAT_ORDER.associateWith { 31 }.toMutableMap()
@@ -133,6 +205,13 @@ object TeamManagement {
         return Details(ability, nature, teraType, evs, ivs, moves)
     }
 
+    /**
+     * Parses `"244 HP / 8 Def / 252 Spe"` into `target`.
+     *
+     * @param statText the slash-separated stat list, without the `EVs: `/`IVs: ` prefix
+     * @param target map to write into; keys are from [STAT_ORDER]
+     * @param defaultValue value to use if a number fails to parse
+     */
     private fun parseStats(
         statText: String,
         target: MutableMap<String, Int>,
@@ -159,6 +238,7 @@ object TeamManagement {
             .replace("-", "")
             .replace("'", "")
 
+    /** Moves use the same id alphabet as items and abilities in Showdown's packed format. */
     private fun normalizeMove(move: String): String =
         move
             .trim()
@@ -167,6 +247,13 @@ object TeamManagement {
             .replace("-", "")
             .replace("'", "")
 
+    /**
+     * Packs this set into Showdown's `|`-delimited form, terminated by `]`.
+     *
+     * Field order is fixed by the protocol: nickname, species, item, ability, moves, nature,
+     * EVs, gender, IVs, then three legacy fields (Shiny, level, Tera type as a leading-comma
+     * field). Empty EV/IV fields mean "use the default", which is why [formatStats] elides them.
+     */
     private fun PokemonSet.toPackedString(): String {
         val evString = formatStats(evs, defaultValue = 0, omitValue = 0)
         val ivString = formatStats(ivs, defaultValue = 31, omitValue = 31)
@@ -191,6 +278,12 @@ object TeamManagement {
         return parts.joinToString("|") + "]"
     }
 
+    /**
+     * Formats an EV/IV map as a comma-separated list in [STAT_ORDER].
+     *
+     * Values equal to [omitValue] become empty strings so the server applies its default, and a
+     * fully-default spread becomes `""` rather than six commas.
+     */
     private fun formatStats(
         stats: Map<String, Int>,
         defaultValue: Int,

@@ -7,14 +7,27 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import protocol.MessageDistributor
 
+/**
+ * Registry of live battle rooms, one [BattleHandler] per room.
+ *
+ * Discovery has two paths that must agree: the lobby reports battle rooms in `|updatesearch|`,
+ * and the distributor sees the first `|init|battle|` frame. Both call [startBattle], which is
+ * idempotent at the room level via the `roomId !in activeBattles` check and
+ * [protocol.MessageDistributor.registerRoom]'s put-if-absent semantics.
+ *
+ * @param send forwards one command to the websocket
+ * @param scope scope for handler loops and the registry-cleanup job
+ */
 class BattleManager(
     private val send: suspend (String) -> Unit,
     private val scope: CoroutineScope,
 ) {
+    /** Room id to handler. Mutated only from the scope's coroutines. */
     private val activeBattles = mutableMapOf<String, BattleHandler>()
 
     init {
-        // Auto-spawn handlers for battle rooms the distributor discovers
+        // Auto-spawn handlers for battle rooms the distributor discovers.
+        // This is what makes the bot respond even if the lobby never announced the battle.
         MessageDistributor.newBattleRooms
             .onEach { roomId ->
                 if (roomId !in activeBattles) {

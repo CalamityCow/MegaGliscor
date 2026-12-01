@@ -12,7 +12,10 @@
 use crate::*;
 use std::collections::BTreeMap;
 
-/// Protocol commands that carry no state: presentation, advisories and chat.
+/// Protocol commands that carry no state the contract models.
+///
+/// Kept as a separate list (rather than a `_ => {}` catch-all) so that a genuinely new command
+/// lands in `unparsed` and becomes visible; only known-irrelevant commands are swallowed here.
 const NOISE: &[&str] = &[
     "init",
     "win",
@@ -54,16 +57,27 @@ const NOISE: &[&str] = &[
     "-center",
 ];
 
+/// One team slot during replay. Everything is optional because the protocol reveals it lazily;
+/// `None` means "not observed", never "zero".
 #[derive(Debug, Clone)]
 struct Slot {
+    /// Species id from team preview or the first switch-in.
     species: Option<String>,
+    /// Nickname used to match `p1a: Nick` targets; `None` until the slot is seen.
     nickname: Option<String>,
+    /// Current HP in points, from a `|switch|`/`|-damage|` condition string.
     hp: Option<i16>,
+    /// Maximum HP, only known once a condition string shows `cur/max`.
     max_hp: Option<i16>,
+    /// Major status from the condition suffix or `|-status|`.
     status: Status,
+    /// Item id once revealed; `NONE` after consumption.
     item: Option<String>,
+    /// Ability id once revealed by `|-ability|`.
     ability: Option<String>,
+    /// Tera type from `|-terastallize|`.
     tera_type: Option<String>,
+    /// Revealed moves, in observation order, capped at four.
     moves: Vec<String>,
 }
 
@@ -83,23 +97,38 @@ impl Default for Slot {
     }
 }
 
+/// Mutable replay state for one seat. Converted to a [`SideState`] only at the end of
+/// [`parse_log`], so intermediate steps can be sloppy about representation.
 #[derive(Debug, Clone)]
 struct SideTrack {
+    /// `"p1"` or `"p2"`.
     player: String,
+    /// Display name from `|player|`.
     name: String,
+    /// Species in team-preview order; the index is the canonical slot number.
     roster: Vec<String>,
+    /// Six slots, aligned with `roster` once team preview has been seen.
     slots: Vec<Slot>,
+    /// Nickname -> slot index. BTreeMap only because it keeps debug output deterministic.
     nicks: BTreeMap<String, usize>,
+    /// Index of the active slot.
     active: usize,
+    /// Hazards/screens for this side.
     cond: SideConditions,
+    /// Boosts for the active Pokémon; reset on switch-out.
     boosts: Boosts,
+    /// Substitute HP for the active Pokémon.
     sub: i16,
+    /// Volatile counters for the active Pokémon.
     durations: VolatileDurations,
+    /// Last action by the active Pokémon.
     last: LastUsedMove,
+    /// Whether the current switch-in was a Baton Pass (boosts must survive).
     baton_passing: bool,
 }
 
 impl SideTrack {
+    /// A side with six empty slots and default field state.
     fn new(player: &str) -> Self {
         SideTrack {
             player: player.to_string(),
@@ -141,6 +170,11 @@ impl SideTrack {
         idx
     }
 
+    /// Clears the per-active-Pokémon state when the active Pokémon leaves the field.
+    ///
+    /// Boosts, Substitute and volatile counters do not follow a Pokémon to the bench, so
+    /// carrying them over would make the next switch-in incorrectly strong. Baton Pass is the
+    /// one exception and skips this call in [`Tracker::on_switch`].
     fn reset_on_switch_out(&mut self) {
         self.boosts = Boosts::default();
         self.sub = 0;
@@ -148,18 +182,26 @@ impl SideTrack {
     }
 }
 
+/// The replay machine: one instance per `parse_log` call, fed lines in order.
+///
+/// Both seats are tracked regardless of perspective, so the same log can be replayed from either
+/// side without re-parsing; [`Tracker::finish`] does the final seat swap.
 struct Tracker {
+    /// Seat the resulting [`BattleStateV1`] will be written from.
     perspective: String,
     p1: SideTrack,
     p2: SideTrack,
     weather: Weather,
     terrain: Terrain,
     trick_room: TrickRoom,
+    /// Latest `|turn|` value, monotonically replaced (never inferred).
     turn: u32,
+    /// Lines that matched no handler. This is the state-loss metric, not a debug aid.
     unparsed: Vec<String>,
 }
 
 impl Tracker {
+    /// Creates an empty tracker for `perspective` (`"p1"`/`"p2"`; anything else behaves as p1).
     fn new(perspective: &str) -> Self {
         Tracker {
             perspective: perspective.to_string(),
@@ -179,6 +221,8 @@ impl Tracker {
         }
     }
 
+    /// Resolves `"p1"`/`"p2"` to its side. `None` for any other token (spectator slots, malformed
+    /// lines), which callers turn into an `unparsed` entry where it matters.
     fn side(&mut self, player: &str) -> Option<&mut SideTrack> {
         match player {
             "p1" => Some(&mut self.p1),
@@ -187,6 +231,12 @@ impl Tracker {
         }
     }
 
+    /// Consumes one protocol line.
+    ///
+    /// The dispatch table is intentionally one flat `match` on the command token: it is the
+    /// complete list of what the tracker models, and anything absent from it falls through to
+    /// `unparsed` (via [NOISE] for known-irrelevant commands). Adding a case here is the whole
+    /// process for teaching the tracker a new mechanic.
     fn line(&mut self, raw: &str) {
         let raw = raw.trim_end_matches('\r');
         if raw.trim().is_empty() {
@@ -251,6 +301,9 @@ impl Tracker {
         }
     }
 
+    /// Freezes the replay into a contract document, swapping the seats so `sides.one` is always
+    /// the perspective seat. `team_preview` is left false here; the request overlay sets it from
+    /// the authoritative request.
     fn finish(self) -> BattleStateV1 {
         let (mine, theirs) = if self.perspective == "p2" {
             (&self.p2, &self.p1)
@@ -295,6 +348,11 @@ pub fn parse_log(log: &str, perspective: &str) -> BattleStateV1 {
     tracker.finish()
 }
 
+/// Converts a replayed side into its contract form.
+///
+/// Every slot is emitted as [`PokemonSlot::Unknown`]: replay alone never justifies claiming a
+/// full set, so the belief/`complete` layer must fill it before serialization. Facts observed
+/// are carried in [`Revealed`].
 fn side_state(side: &SideTrack) -> SideState {
     let team = side
         .slots
@@ -371,6 +429,8 @@ fn species_of(details: &str) -> &str {
     details.split(',').next().unwrap_or(details).trim()
 }
 
+/// Maps Showdown's three-letter status token to the contract enum. Unknown tokens (including
+/// the empty string) return `None` so the caller can leave the previous status untouched.
 fn status_from_token(token: &str) -> Option<Status> {
     match token {
         "brn" => Some(Status::Burn),
@@ -383,6 +443,11 @@ fn status_from_token(token: &str) -> Option<Status> {
     }
 }
 
+/// Applies a Showdown condition string (`"120/353 brn"`, `"0 fnt"`, `"45/100 tox"`) to a slot.
+///
+/// HP and status are independent parts: a condition may carry either, both, or neither. Parse
+/// failures are ignored rather than clearing known values, because a partial update is better
+/// than losing information.
 fn apply_condition(slot: &mut Slot, condition: &str) {
     let mut tokens = condition.split_whitespace();
     if let Some(hp_part) = tokens.next() {
@@ -405,6 +470,10 @@ fn strip_move_prefix(field: &str) -> &str {
     field.trim().strip_prefix("move: ").unwrap_or(field.trim())
 }
 
+/// Maps a protocol stat token (`atk`, `spa`, `accuracy`, ...) to its field.
+///
+/// Returning a reference lets the caller do `*field = (current + amount).clamp(-6, 6)` without a
+/// second match; an unrecognised token yields `None` and is reported as unparsed.
 fn boost_field<'a>(boosts: &'a mut Boosts, stat: &str) -> Option<&'a mut i8> {
     match stat {
         "atk" => Some(&mut boosts.attack),
@@ -419,6 +488,13 @@ fn boost_field<'a>(boosts: &'a mut Boosts, stat: &str) -> Option<&'a mut i8> {
 }
 
 impl Tracker {
+    /// Handles `switch`, `drag` and `replace`.
+    ///
+    /// Three details are load-bearing:
+    /// - Baton Pass preserves boosts/Substitute, so the reset is skipped when the raw line says so
+    ///   (Showdown does not add a separate marker);
+    /// - the condition string on the switch line is the first reliable HP/max-HP for that slot;
+    /// - `last_used_move` is recorded as a switch for Encore-style inference.
     fn on_switch(&mut self, parts: &[&str], raw: &str) {
         let Some((player, nick)) = parts.get(2).and_then(|t| target(t)) else {
             self.unparsed.push(raw.to_string());
@@ -450,6 +526,12 @@ impl Tracker {
         };
     }
 
+    /// Handles `|move|`: records the move on the user's slot and updates `last_used_move`.
+    ///
+    /// The move index is the position in the revealed-move list, which is the best available
+    /// stand-in for the real move slot: Showdown never tells us the true slot order, and the
+    /// simulator only needs the index for Encore/last-move mechanics. Moves beyond the fourth
+    /// distinct one are ignored (a Pokémon cannot legally have five).
     fn on_move(&mut self, parts: &[&str], raw: &str) {
         let Some((player, nick)) = parts.get(2).and_then(|t| target(t)) else {
             self.unparsed.push(raw.to_string());
@@ -480,6 +562,8 @@ impl Tracker {
         }
     }
 
+    /// Handles `-damage`, `-heal` and `-sethp`. All three carry a condition string; only the
+    /// resulting HP/status matters, not the cause, so they share one path.
     fn on_hp(&mut self, parts: &[&str], raw: &str) {
         let Some((player, nick)) = parts.get(2).and_then(|t| target(t)) else {
             self.unparsed.push(raw.to_string());
@@ -495,6 +579,8 @@ impl Tracker {
         }
     }
 
+    /// Handles `|-status|`: sets a major status. Unrecognised tokens are recorded as unparsed
+    /// rather than silently discarded, so new statuses become visible in `meta.unparsed`.
     fn on_status(&mut self, parts: &[&str], raw: &str) {
         let Some((player, nick)) = parts.get(2).and_then(|t| target(t)) else {
             self.unparsed.push(raw.to_string());
@@ -513,6 +599,8 @@ impl Tracker {
         }
     }
 
+    /// Handles `|-curestatus|`: clears the status. The cure *reason* (move, ability, item) is not
+    /// needed by the simulator, so it is ignored.
     fn on_curestatus(&mut self, parts: &[&str]) {
         let Some((player, nick)) = parts.get(2).and_then(|t| target(t)) else {
             return;
@@ -526,6 +614,11 @@ impl Tracker {
         }
     }
 
+    /// Handles `-boost`, `-unboost`, `-setboost` and `-clearboost`.
+    ///
+    /// Boosts for a benched Pokémon are reported as unparsed: the contract stores boosts per side
+    /// (for the active Pokémon only), so writing them would attach them to the wrong Pokémon.
+    /// This is a known modelling gap, not an oversight.
     fn on_boost(&mut self, parts: &[&str], raw: &str) {
         let Some((player, nick)) = parts.get(2).and_then(|t| target(t)) else {
             self.unparsed.push(raw.to_string());
@@ -565,6 +658,9 @@ impl Tracker {
         }
     }
 
+    /// Handles `|-weather|`. Weather set by an ability (`ability:` marker) is indefinite, which
+    /// is encoded as `turns: -1`; weather from a move is assumed to be the standard five turns.
+    /// The engine's own turn countdown takes over from there.
     fn on_weather(&mut self, parts: &[&str]) {
         let Some(name) = parts.get(2) else { return };
         let from_ability = parts.iter().skip(3).any(|p| p.contains("ability:"));
@@ -583,6 +679,11 @@ impl Tracker {
         self.weather = Weather { kind, turns };
     }
 
+    /// Handles `|-fieldstart|`/`|-fieldend|` for Trick Room and the four terrains.
+    ///
+    /// Terrain durations ignore Terrain Extender, so a 5-turn default is declared; the engine's
+    /// countdown then drifts by three turns for extender sets. Weather abilities have an
+    /// equivalent gap. Anything else on the field falls through to `unparsed`.
     fn on_field(&mut self, parts: &[&str], raw: &str) {
         let Some(field) = parts.get(2) else {
             self.unparsed.push(raw.to_string());
@@ -614,6 +715,11 @@ impl Tracker {
         }
     }
 
+    /// Handles `|-sidestart|`/`|-sideend|`: hazards and screens.
+    ///
+    /// Layer counters are incremented rather than set, because Showdown sends one line per
+    /// layer of Spikes/Toxic Spikes. `apply_side_condition` returns false for anything it does
+    /// not model, which keeps that line visible in `unparsed`.
     fn on_side_condition(&mut self, parts: &[&str], raw: &str) {
         let (Some(side_field), Some(move_field)) = (parts.get(2), parts.get(3)) else {
             self.unparsed.push(raw.to_string());
@@ -637,6 +743,8 @@ impl Tracker {
         }
     }
 
+    /// Handles `|-terastallize|`: records the Tera type. The `terastallized` flag itself is
+    /// derived from this being `Some` when the slot is built.
     fn on_tera(&mut self, parts: &[&str]) {
         let (Some(target_field), Some(tera)) = (parts.get(2), parts.get(3)) else {
             return;
@@ -653,6 +761,8 @@ impl Tracker {
         }
     }
 
+    /// Handles `|-item|` (revealed) and `|-enditem|` (consumed/removed). A consumed item becomes
+    /// `NONE`, which distinguishes "no item" from "not yet known" (`None`).
     fn on_item(&mut self, parts: &[&str]) {
         let (Some(target_field), Some(item)) = (parts.get(2), parts.get(3)) else {
             return;
@@ -674,6 +784,8 @@ impl Tracker {
         }
     }
 
+    /// Handles `|-ability|`: records a revealed ability (including one changed mid-battle, such
+    /// as by Skill Swap; the contract has no separate base-ability tracking yet).
     fn on_ability(&mut self, parts: &[&str]) {
         let (Some(target_field), Some(ability)) = (parts.get(2), parts.get(3)) else {
             return;
@@ -690,6 +802,11 @@ impl Tracker {
         }
     }
 
+    /// Handles `-start`/`-end` for Substitute only.
+    ///
+    /// All other volatiles are ignored *without* being marked unparsed: Showdown emits them for
+    /// many incidental effects, and treating all of them as state loss would drown the metric.
+    /// Substitute's HP is estimated as a quarter of max HP, the gen-9 value.
     fn on_volatile(&mut self, parts: &[&str]) {
         let (Some(target_field), Some(volatile)) = (parts.get(2), parts.get(3)) else {
             return;
@@ -715,6 +832,11 @@ impl Tracker {
     }
 }
 
+/// Applies one side-condition line, returning false when the condition is not modelled.
+///
+/// Durations are the standard ones (screens/Safeguard/Mist 5, Tailwind 4); Light Clay and
+/// similar extenders are not detected, so those cases count down too fast. Hazard layers are
+/// capped at their legal maximum.
 fn apply_side_condition(cond: &mut SideConditions, id: &str, start: bool) -> bool {
     match id {
         "STEALTHROCK" => cond.stealth_rock = i8::from(start),

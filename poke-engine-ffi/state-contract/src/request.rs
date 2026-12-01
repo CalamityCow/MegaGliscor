@@ -24,6 +24,15 @@ pub fn perspective_of(request_json: &str) -> String {
         .to_string()
 }
 
+/// Overlays the authoritative request onto our side of `state`.
+///
+/// The request is the only trustworthy source for our team, so this *replaces* the tracked side
+/// rather than merging into it: request HP, stats, moves, PP, item, ability and boosts all win
+/// over anything inferred from the log. The opponent's side is left untouched.
+///
+/// Errors are collected as strings so the caller can report every malformed field at once, and
+/// a request with no `side.pokemon` is rejected outright (it would otherwise look like a
+/// six-Pokémon team of unknowns).
 pub fn apply_request(state: &mut BattleStateV1, request_json: &str) -> Result<(), Vec<String>> {
     let root: Value =
         serde_json::from_str(request_json).map_err(|e| vec![format!("request json: {e}")])?;
@@ -91,6 +100,15 @@ pub fn apply_request(state: &mut BattleStateV1, request_json: &str) -> Result<()
     Ok(())
 }
 
+/// Builds one of our team slots from a `side.pokemon` entry.
+///
+/// `active_entry` is the matching `active[0]` object, which carries the per-battle move list
+/// (with PP/disabled flags) and is preferred over `mon.moves`. Species we cannot look up stay
+/// [`PokemonSlot::Unknown`] but keep their species name, so `complete()` reports the gap by name
+/// instead of inventing a Pokémon.
+///
+/// The packed `condition` string is the exact HP source; `stats` (when present) are the real
+/// final stats, and only the missing ones fall back to the declared 85-EV spread.
 fn build_slot(mon: &Value, active_entry: Option<&Value>) -> PokemonSlot {
     let details = mon.get("details").and_then(Value::as_str).unwrap_or("");
     let species = species_id(species_of(details));
@@ -183,10 +201,15 @@ fn build_slot(mon: &Value, active_entry: Option<&Value>) -> PokemonSlot {
     })
 }
 
+/// `"Gliscor, L50, M"` -> `"Gliscor"` (the species is everything before the first comma).
 fn species_of(details: &str) -> &str {
     details.split(',').next().unwrap_or(details).trim()
 }
 
+/// Extracts the level from a details string, defaulting to [`dex::DECLARED_LEVEL`] when absent.
+///
+/// The `L` prefix is required by the protocol; a malformed or out-of-range value is clamped
+/// rather than rejected, because a wrong level is less harmful than dropping the whole slot.
 fn level_of(details: &str) -> u8 {
     for part in details.split(',') {
         let part = part.trim();
@@ -199,7 +222,10 @@ fn level_of(details: &str) -> u8 {
     dex::DECLARED_LEVEL
 }
 
-/// `120/353` -> `(120, 353)`; `0 fnt` -> `(0, 0)`.
+/// Parses a condition string into `(hp, max_hp)`.
+///
+/// `"120/353"` -> `(120, 353)`; `"0 fnt"` -> `(0, 0)`; anything else -> `(0, 0)`, which the
+/// caller treats as "no HP information" and replaces with the declared maximum.
 fn hp_of(condition: &str) -> (i16, i16) {
     let head = condition.split_whitespace().next().unwrap_or("");
     if head == "0" || head == "fnt" {
@@ -214,6 +240,8 @@ fn hp_of(condition: &str) -> (i16, i16) {
     }
 }
 
+/// Maps a request status token to the contract enum. An empty or unknown token means healthy:
+/// the request only includes `status` when there is one.
 fn status_of(token: &str) -> Status {
     match token {
         "brn" => Status::Burn,
@@ -226,6 +254,10 @@ fn status_of(token: &str) -> Status {
     }
 }
 
+/// Reads final stats from a request Pokémon, falling back per-field to `fallback`.
+///
+/// Per-field rather than all-or-nothing: climbing ladder formats sometimes omit one stat, and
+/// filling only that one from the declared spread keeps the rest exact.
 fn parse_stats(mon: &Value, fallback: &Stats) -> Stats {
     let Some(stats) = mon.get("stats") else {
         return fallback.clone();
@@ -246,6 +278,10 @@ fn parse_stats(mon: &Value, fallback: &Stats) -> Stats {
     }
 }
 
+/// Reads the active Pokémon's stat stages, clamping each to the legal `-6..=6`.
+///
+/// Missing keys default to 0, which is correct: a stat with no boost is simply absent from the
+/// request's `boosts` object rather than present as zero.
 fn parse_boosts(boosts: &Value) -> Boosts {
     let read = |key: &str| {
         boosts
@@ -265,6 +301,11 @@ fn parse_boosts(boosts: &Value) -> Boosts {
     }
 }
 
+/// Builds the four move slots for one of our Pokémon.
+///
+/// Prefers `active_entry.moves` (objects with `pp`/`disabled`) over `mon.moves` (bare strings),
+/// because only the active list carries PP. Missing slots are padded with `NONE`, which is how
+/// the simulator represents an empty slot; `dialga`-style four-move validation still passes.
 fn parse_moves(mon: &Value, active_entry: Option<&Value>) -> Vec<MoveState> {
     let source = active_entry
         .and_then(|a| a.get("moves"))

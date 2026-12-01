@@ -9,16 +9,33 @@ import kotlinx.serialization.json.*
 import protocol.MessageDistributor
 import protocol.PSMessage
 
+/**
+ * Listens to global (non-room) messages and reacts to lobby events.
+ *
+ * Today it only uses `|updatesearch|`, which lists the rooms we are currently in — that is how
+ * a ladder search turns into a battle handler. Challenge acceptance and PM handling are stubs
+ * (`handleChallenges` is a no-op), so the bot cannot yet be driven by an incoming challenge.
+ *
+ * @param battleManager registry that will own any discovered battle room
+ * @param scope scope for the collection job started by [start]
+ */
 class LobbyHandler(
     private val battleManager: BattleManager,
     private val scope: CoroutineScope,
 ) {
+    /** Subscribes to [MessageDistributor.globalMessages] and never completes on its own. */
     fun start() {
         MessageDistributor.globalMessages
             .onEach { handleGlobalMessage(it) }
             .launchIn(scope)
     }
 
+    /**
+     * Dispatches each line of a global batch by prefix.
+     *
+     * Lines are independent, so one unknown line never stops the rest of the batch from being
+     * processed.
+     */
     private suspend fun handleGlobalMessage(msg: PSMessage.GlobalMessage) {
         msg.lines.forEach { line ->
             when {
@@ -29,6 +46,12 @@ class LobbyHandler(
         }
     }
 
+    /**
+     * Reads `|updatesearch|{json}` and starts a handler for every active `battle-*` room.
+     *
+     * `games` is a heterogeneous array on Showdown (battle rooms are strings, search state is an
+     * object), so non-string entries are skipped rather than treated as an error.
+     */
     private suspend fun handleUpdateSearch(line: String) {
         val games =
             Json
@@ -42,6 +65,13 @@ class LobbyHandler(
             .forEach { battleManager.startBattle(it) }
     }
 
+    /**
+     * Handles `|challenges|` from the server.
+     *
+     * Intentionally empty: challenges are only accepted manually through
+     * [protocol.PSInterface.acceptChallenge] from `main`, so a stranger cannot pull the bot into
+     * a battle it is not prepared for.
+     */
     private fun handleChallenges(line: String) {
         // TODO: auto-accept logic
     }

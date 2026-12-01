@@ -15,12 +15,32 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import protocol.PSMessage
 
+/**
+ * Owns one Showdown battle room for its whole lifetime.
+ *
+ * The handler is deliberately thin: it forwards every protocol line to the Rust tracker and
+ * only makes decisions when Showdown sends a `|request|`. It keeps no battle state of its own
+ * beyond the raw log and the current request id, because the Rust contract rebuilds the state
+ * from first principles on every turn (so a parsing change cannot leave the client's copy
+ * silently out of sync).
+ *
+ * @param roomId battle room id, e.g. `battle-gen9ou-123456`
+ * @param incoming buffered channel fed by [protocol.MessageDistributor]
+ * @param send sends one raw websocket command; normally `WebsocketClient.sendMessage`
+ * @param scope scope that owns the message loop and is cancelled when the battle ends
+ */
 class BattleHandler(
     val roomId: String,
     private val incoming: ReceiveChannel<PSMessage.RoomMessage>,
     private val send: suspend (String) -> Unit,
     scope: CoroutineScope,
 ) {
+    /**
+     * The `rqid` of the outstanding request, echoed back with our choice.
+     *
+     * Showdown tolerates a missing id, but including it prevents a stale choice (computed for an
+     * older request) from being applied to a newer one. `null` until the first request.
+     */
     private var rqid: Int? = null
 
     /**
@@ -29,7 +49,15 @@ class BattleHandler(
      */
     private val protocolLog = StringBuilder()
 
-    // PS sends tons of minor protocol messages. These are expected but don't need action yet.
+    /**
+     * Protocol commands that carry no information this handler acts on.
+     *
+     * Showdown interleaves presentation and cosmetic messages (`-crit`, `-supereffective`,
+     * `-anim`, terrain/weather banners) with state changes. They are already in [protocolLog]
+     * for the Rust parser; listing them here only keeps the debug log quiet. A command that is
+     * *not* listed and not handled is logged as `unknown`, which is how new protocol features
+     * become visible instead of being silently dropped.
+     */
     private val ignoredPrefixes =
         setOf(
             "gen",
@@ -87,6 +115,7 @@ class BattleHandler(
             "-endability",
         )
 
+    /** The message loop consuming [incoming]; completes when the room ends or is stopped. */
     val job: Job =
         scope.launch {
             try {
@@ -102,6 +131,12 @@ class BattleHandler(
             }
         }
 
+    /**
+     * Handles one websocket batch for this room, line by line.
+     *
+     * The whole batch is appended to [protocolLog] before dispatch so the tracker sees the same
+     * order Showdown produced, including lines this handler ignores.
+     */
     private suspend fun processBatch(msg: PSMessage.RoomMessage) {
         for (line in msg.lines) {
             if (line.startsWith("|")) {
@@ -142,6 +177,12 @@ class BattleHandler(
         }
     }
 
+    /**
+     * Logs a protocol command this handler does not dispatch on.
+     *
+     * Expected-but-irrelevant commands are debug-level; anything else is a warning because it
+     * may represent state the Rust tracker also misses (check `meta.unparsed` when one appears).
+     */
     private fun handleUnknown(
         cmd: String,
         line: String,
@@ -153,11 +194,23 @@ class BattleHandler(
         }
     }
 
+    /**
+     * Handles `|init|battle`: the first frame of a battle room.
+     *
+     * Only logged. Room registration happens in [protocol.MessageDistributor] (which reacts to
+     * this same line) so that no frame is lost while a handler is being created.
+     */
     private suspend fun handleInit(parts: List<String>) {
         val type = parts.getOrNull(2) ?: "unknown"
         LoggerConfigs.battleLogger.i { "Battle $roomId initialized (type: $type)" }
     }
 
+    /**
+     * Handles `|poke|`: team-preview roster entry. The Rust tracker records the species here.
+     *
+     * @param parts split protocol line; `parts[2]` is the player id, `parts[3]` the details
+     *   string (`"Gliscor, L50, M"`)
+     */
     private fun handlePokeInit(parts: List<String>) {
         val player = parts.getOrNull(2) ?: "unknown"
         val mon = parts.getOrNull(3) ?: "unknown"
@@ -165,12 +218,14 @@ class BattleHandler(
         LoggerConfigs.battleLogger.i { "[$roomId] Adding Pokemon $mon, $item, for $player" }
     }
 
+    /** Handles `|player|`: maps a seat (`p1`/`p2`) to a display name. */
     private fun handlePlayer(parts: List<String>) {
         val slot = parts.getOrNull(2) ?: return
         val name = parts.getOrNull(3) ?: return
         LoggerConfigs.battleLogger.i { "Battle $roomId — $slot = $name" }
     }
 
+    /** Re-dispatches the state-bearing commands that share the `|cmd|` shell. */
     private suspend fun handleBattleUpdate(parts: List<String>) {
         when (val action = parts.getOrNull(1) ?: return) {
             "turn" -> {
@@ -195,31 +250,52 @@ class BattleHandler(
         }
     }
 
+    /** Handles `|turn|N`. The Rust tracker also consumes this from the log. */
     private fun handleTurn(parts: List<String>) {
         val turn = parts.getOrNull(2)?.toIntOrNull() ?: return
         LoggerConfigs.battleLogger.i { "Battle $roomId — Turn $turn" }
     }
 
+    /**
+     * Handles `|move|`: an executed move. This is also how the tracker learns an opponent's set.
+     *
+     * @param parts `parts[2]` is `p1a: Nickname`, `parts[3]` the move name
+     */
     private fun handleMove(parts: List<String>) {
         val pokemon = parts.getOrNull(2) ?: return
         val move = parts.getOrNull(3) ?: return
         LoggerConfigs.battleLogger.i { "Battle $roomId — $pokemon used $move" }
     }
 
+    /**
+     * Handles `|switch|` and `|drag|` (and the client-side `|replace|` shape).
+     *
+     * @param parts `parts[2]` is `p1a: Nickname`, `parts[3]` the details string including level
+     */
     private fun handleSwitch(parts: List<String>) {
         val pokemon = parts.getOrNull(2) ?: return
         val details = parts.getOrNull(3) ?: return
         LoggerConfigs.battleLogger.i { "Battle $roomId — $pokemon switched in ($details)" }
     }
 
+    /** Handles `|faint|`: the tracker sets that slot's HP to zero. */
     private fun handleFaint(parts: List<String>) {
         val pokemon = parts.getOrNull(2) ?: return
         LoggerConfigs.battleLogger.i { "Battle $roomId — $pokemon fainted" }
     }
 
     /**
-     * |request|{json} is sent when the server wants a decision from us.
-     * The JSON contains active moves, forceSwitch flags, teamPreview, and rqid.
+     * Handles `|request|`, the only message that asks the bot to act.
+     *
+     * The request JSON is the authoritative description of *our* side (real stats, PP, item,
+     * ability, disabled moves) and is passed untouched to Rust, which overlays it on the
+     * protocol-derived state. Four shapes occur:
+     *
+     * - empty payload — we are waiting on the opponent, nothing to send;
+     * - `wait: true` — same, but explicitly flagged;
+     * - `teamPreview: true` — choose a lead/order (currently hardcoded);
+     * - `forceSwitch` — replace a fainted active (currently hardcoded);
+     * - `active` — a normal move request (the only engine-driven decision).
      */
     private suspend fun handleRequest(parts: List<String>) {
         val jsonStr = parts.getOrNull(2)
@@ -277,7 +353,10 @@ class BattleHandler(
     }
 
     /**
-     * Sends a choice to PS. Format: >roomid\n|/choose choice
+     * Sends a choice to Showdown as `roomid|/choose <choice>|rqid`.
+     *
+     * The room id prefix is required: it tells the server which battle the command is for.
+     * `rqid` is appended when known so a delayed answer cannot be applied to the next request.
      */
     private suspend fun sendChoice(choice: String) {
         val id = rqid?.toString() ?: ""
@@ -293,11 +372,13 @@ class BattleHandler(
         LoggerConfigs.battleLogger.i { "Battle $roomId — sent: $choice (rqid=$rqid)" }
     }
 
+    /** Logs the end reason and cancels this room's loop; [BattleManager] then unregisters it. */
     private suspend fun handleBattleEnd(reason: String) {
         LoggerConfigs.battleLogger.i { "Battle $roomId ended ($reason)" }
         job.cancel()
     }
 
+    /** Cancels the message loop. Idempotent; safe to call from shutdown or a battle end. */
     fun stop() {
         job.cancel()
     }

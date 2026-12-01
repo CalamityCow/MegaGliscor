@@ -15,6 +15,20 @@ import protocol.PSInterface.setTeam
 import protocol.WebsocketClient
 import protocol.WebsocketClient.close
 
+/**
+ * Process entry point: load the native engine, connect, log in and start fighting.
+ *
+ * Startup is strictly ordered, and each step depends on the previous one having completed:
+ *
+ * 1. load `libpoke_engine_ffi` (UniFFI exports are unusable until this succeeds),
+ * 2. open the raw websocket and start [MessageDistributor] so no frame is missed,
+ * 3. log in and set the avatar (needs the `challstr` that step 2 routes),
+ * 4. start [BattleManager] and the lobby listener (needs the routed global messages),
+ * 5. upload a team for formats that require one,
+ * 6. issue a challenge or ladder search, then idle forever.
+ *
+ * The shutdown hook closes the websocket; there is no other lifecycle management.
+ */
 fun main(): Unit =
     runBlocking(SupervisorJob()) {
         Runtime.getRuntime().addShutdownHook(
@@ -24,6 +38,8 @@ fun main(): Unit =
             },
         )
 
+        // JNA looks up the dylib by name; System.load below loads it eagerly so a missing or
+        // stale build fails here, with a clear path, instead of on the first MCTS call.
         System.setProperty(
             "jna.library.path",
             "/Users/jayden/Documents/MegaGliscor/poke-engine-ffi/target/release",
@@ -53,6 +69,8 @@ fun main(): Unit =
         setAvatar(engineBot)
 
         // 4. Start battle manager & lobby handler
+        // BattleManager discovers rooms from both `|updatesearch|` (lobby) and the first
+        // `|init|battle` frame (distributor), so it is safe to start after login.
         val battleManager =
             BattleManager(
                 send = { msg -> WebsocketClient.sendMessage(msg) },
@@ -72,6 +90,8 @@ fun main(): Unit =
 //        )
 
         // 6. Do battle stuffs
+        // A direct challenge keeps testing deterministic: no ladder rating is at stake and you
+        // know which account the bot will face. Swap for searchBattle to play the ladder.
         sendChallenge("calamitycow", "gen9ou")
 
         // For Laddering: PSInterface.searchBattle("gen9randombattle")

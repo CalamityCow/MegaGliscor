@@ -9,6 +9,8 @@
 
 use state_contract::{protocol, sample, BattleStateV1};
 
+/// Dispatches the four subcommands and maps each outcome to a process exit code, so the CLI can
+/// be used from shell gates (`derive && check`) without parsing output.
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = match args.first().map(String::as_str) {
@@ -83,6 +85,12 @@ fn main() {
     std::process::exit(code);
 }
 
+/// Round-trip check used by the `check` subcommand: parse, re-serialize canonically, and require
+/// the bytes to match the input (ignoring trailing newline).
+///
+/// Trailing whitespace is ignored because editors add a final newline; anything else differing
+/// means the file was hand-edited or produced by an older serializer, both of which the gates
+/// want to catch.
 fn check(text: &str) -> Result<(), Vec<String>> {
     let state = BattleStateV1::from_json(text).map_err(|e| vec![e])?;
     let canonical = state.to_canonical_json()?;
