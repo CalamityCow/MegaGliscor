@@ -5,9 +5,9 @@
 //! state-loss metric the M1 tracker has to drive to zero.
 //!
 //! What it models: team preview rosters, switches/drags/replacements, moves, damage, healing,
-//! status, boosts, weather, terrain, Trick Room, side conditions, Tera type, items, abilities,
-//! Substitute, faints and turn count. What it does not (yet): most volatile statuses, Wish and
-//! Future Sight bookkeeping, and per-move PP for the opponent.
+//! status, boosts, weather, terrain, Trick Room, side conditions (including Court Change's
+//! swap), Tera type, items, abilities, Substitute, Future Sight, faints and turn count. What it
+//! does not (yet): most volatile statuses, Wish bookkeeping, and per-move PP for the opponent.
 
 use crate::*;
 use std::collections::BTreeMap;
@@ -123,6 +123,8 @@ struct SideTrack {
     durations: VolatileDurations,
     /// Last action by the active Pokémon.
     last: LastUsedMove,
+    /// Pending Future Sight used by this side, counted the way poke-engine counts it.
+    future_sight: FutureSight,
     /// Whether the current switch-in was a Baton Pass (boosts must survive).
     baton_passing: bool,
 }
@@ -142,6 +144,7 @@ impl SideTrack {
             sub: 0,
             durations: VolatileDurations::default(),
             last: LastUsedMove::default(),
+            future_sight: FutureSight::default(),
             baton_passing: false,
         }
     }
@@ -284,7 +287,10 @@ impl Tracker {
                     }
                 }
             }
-            "turn" => self.turn = parts.get(2).and_then(|t| t.parse().ok()).unwrap_or(self.turn),
+            "turn" => {
+                self.turn = parts.get(2).and_then(|t| t.parse().ok()).unwrap_or(self.turn);
+                self.tick_future_sight();
+            }
             "-damage" | "-heal" | "-sethp" => self.on_hp(&parts, raw),
             "-status" => self.on_status(&parts, raw),
             "-curestatus" => self.on_curestatus(&parts),
@@ -292,6 +298,7 @@ impl Tracker {
             "-weather" => self.on_weather(&parts),
             "-fieldstart" | "-fieldend" => self.on_field(&parts, raw),
             "-sidestart" | "-sideend" => self.on_side_condition(&parts, raw),
+            "-swapsideconditions" => self.on_swap_side_conditions(),
             "-terastallize" => self.on_tera(&parts),
             "-item" | "-enditem" => self.on_item(&parts),
             "-ability" => self.on_ability(&parts),
@@ -392,7 +399,7 @@ fn side_state(side: &SideTrack) -> SideState {
         substitute_health: side.sub,
         boosts: side.boosts.clone(),
         wish: Wish::default(),
-        future_sight: FutureSight::default(),
+        future_sight: side.future_sight.clone(),
         force_switch: false,
         force_trapped: false,
         baton_passing: side.baton_passing,
@@ -743,6 +750,26 @@ impl Tracker {
         }
     }
 
+    /// Handles `|-swapsideconditions`: Court Change exchanges the hazards and screens of the two
+    /// sides.
+    ///
+    /// Showdown sends this single line with no arguments and no accompanying `-sideend` or
+    /// `-sidestart` lines. Without this handler the tracker kept the pre-Court-Change layout, so
+    /// the engine believed the hazards were still on the side they had just left; a second Court
+    /// Change then looked useful and swapped them straight back. The swapped fields are the same
+    /// eight that poke-engine's own Court Change effect moves.
+    fn on_swap_side_conditions(&mut self) {
+        let (one, two) = (&mut self.p1.cond, &mut self.p2.cond);
+        std::mem::swap(&mut one.stealth_rock, &mut two.stealth_rock);
+        std::mem::swap(&mut one.spikes, &mut two.spikes);
+        std::mem::swap(&mut one.toxic_spikes, &mut two.toxic_spikes);
+        std::mem::swap(&mut one.sticky_web, &mut two.sticky_web);
+        std::mem::swap(&mut one.reflect, &mut two.reflect);
+        std::mem::swap(&mut one.light_screen, &mut two.light_screen);
+        std::mem::swap(&mut one.aurora_veil, &mut two.aurora_veil);
+        std::mem::swap(&mut one.tailwind, &mut two.tailwind);
+    }
+
     /// Handles `|-terastallize|`: records the Tera type. The `terastallized` flag itself is
     /// derived from this being `Some` when the slot is built.
     fn on_tera(&mut self, parts: &[&str]) {
@@ -802,33 +829,79 @@ impl Tracker {
         }
     }
 
-    /// Handles `-start`/`-end` for Substitute only.
+    /// Handles `-start`/`-end` for Substitute and Future Sight.
     ///
     /// All other volatiles are ignored *without* being marked unparsed: Showdown emits them for
     /// many incidental effects, and treating all of them as state loss would drown the metric.
     /// Substitute's HP is estimated as a quarter of max HP, the gen-9 value.
+    ///
+    /// Future Sight is sent as `|-start|<user>|move: Future Sight` when it is used, and as
+    /// `|-end|<hit target>|move: Future Sight` when the hit resolves at the end of a later turn.
+    /// The pending move belongs to the user's side, so `-end` clears the side opposite the
+    /// target. The count starts at 3 and is ticked down once per `|turn|` line, matching
+    /// poke-engine: it deals damage at the end of the turn where the count is 1 and the state
+    /// then reports 0, so the search knows a second Future Sight will fail while one is pending.
     fn on_volatile(&mut self, parts: &[&str]) {
         let (Some(target_field), Some(volatile)) = (parts.get(2), parts.get(3)) else {
             return;
         };
-        if choice_id(volatile) != "SUBSTITUTE" {
-            return;
-        }
-        let Some((player, nick)) = target(target_field) else {
-            return;
-        };
-        let Some(side) = self.side(player) else {
-            return;
-        };
-        let idx = side.nicks.get(nick).copied().unwrap_or(side.active);
+        let id = choice_id(strip_move_prefix(volatile));
         let starting = parts[1] == "-start";
-        let quarter = side
-            .slots
-            .get(idx)
-            .and_then(|s| s.max_hp)
-            .map(|m| m / 4)
-            .unwrap_or(0);
-        side.sub = if starting { quarter } else { 0 };
+        match id.as_str() {
+            "SUBSTITUTE" => {
+                let Some((player, nick)) = target(target_field) else {
+                    return;
+                };
+                let Some(side) = self.side(player) else {
+                    return;
+                };
+                let idx = side.nicks.get(nick).copied().unwrap_or(side.active);
+                let quarter = side
+                    .slots
+                    .get(idx)
+                    .and_then(|s| s.max_hp)
+                    .map(|m| m / 4)
+                    .unwrap_or(0);
+                side.sub = if starting { quarter } else { 0 };
+            }
+            "FUTURESIGHT" => {
+                let Some((player, nick)) = target(target_field) else {
+                    return;
+                };
+                if starting {
+                    let Some(side) = self.side(player) else {
+                        return;
+                    };
+                    let idx = side.nicks.get(nick).copied().unwrap_or(side.active);
+                    side.future_sight = FutureSight {
+                        turns: 3,
+                        user_index: idx as u8,
+                    };
+                } else {
+                    let user_player = if player == "p1" { "p2" } else { "p1" };
+                    if let Some(side) = self.side(user_player) {
+                        side.future_sight = FutureSight::default();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Ticks pending Future Sight down once, as poke-engine does at the end of each turn.
+    ///
+    /// Called on each `|turn|` line, which Showdown emits after end-of-turn effects and before
+    /// the next request, so the stored count equals the engine's at the moment of a request.
+    /// A count that reaches zero clears the user index as well.
+    fn tick_future_sight(&mut self) {
+        for side in [&mut self.p1, &mut self.p2] {
+            if side.future_sight.turns > 0 {
+                side.future_sight.turns -= 1;
+                if side.future_sight.turns == 0 {
+                    side.future_sight.user_index = 0;
+                }
+            }
+        }
     }
 }
 

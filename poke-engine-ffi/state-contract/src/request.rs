@@ -91,11 +91,36 @@ pub fn apply_request(state: &mut BattleStateV1, request_json: &str) -> Result<()
     state.meta.perspective = perspective_of(request_json);
     state.meta.team_preview = team_preview;
 
+    // The request lists our team in its own order, which usually differs from team-preview
+    // order. A pending Future Sight remembers its user by team-slot index, so find that
+    // Pokémon by species and translate the index to the request's order.
+    let pending_species = if state.our_side().future_sight.turns > 0 {
+        let pending = state.our_side().future_sight.clone();
+        state
+            .our_side()
+            .team
+            .get(pending.user_index as usize)
+            .and_then(|slot| match slot {
+                PokemonSlot::Known(p) => Some(p.species.clone()),
+                PokemonSlot::Unknown(u) => u.species.clone(),
+            })
+    } else {
+        None
+    };
+
     let target = state.our_side_mut();
     target.team = team;
     target.active_index = active_index.min(5);
     target.boosts = boosts;
     target.force_switch = force_switch;
+    if let Some(species) = pending_species {
+        if let Some(new_index) = target.team.iter().position(|slot| match slot {
+            PokemonSlot::Known(p) => p.species == species,
+            PokemonSlot::Unknown(u) => u.species.as_deref() == Some(species.as_str()),
+        }) {
+            target.future_sight.user_index = new_index as u8;
+        }
+    }
 
     Ok(())
 }
@@ -127,6 +152,20 @@ fn build_slot(mon: &Value, active_entry: Option<&Value>) -> PokemonSlot {
         .map(identifier_id)
         .filter(|id| !id.is_empty());
     let moves = parse_moves(mon, active_entry);
+    // Kept as Showdown spells it (`"Water"`), the same casing as `types` and the
+    // `|-terastallize|` log line: this is a type name, not an identifier to normalize.
+    let declare_terastallize = mon
+        .get("teraType")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string);
+    let is_terastallized = mon
+        .get("terastallized")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string);
 
     let revealed = Revealed {
         hp_percent: if max_hp > 0 {
@@ -146,7 +185,7 @@ fn build_slot(mon: &Value, active_entry: Option<&Value>) -> PokemonSlot {
             .collect(),
         item: item.clone(),
         ability: ability.clone(),
-        tera_type: None,
+        tera_type: is_terastallized.clone(),
     };
 
     if species.is_empty() {
@@ -170,10 +209,18 @@ fn build_slot(mon: &Value, active_entry: Option<&Value>) -> PokemonSlot {
     let max_hp = if max_hp > 0 { max_hp } else { declared_max_hp };
     let hp = hp.clamp(0, max_hp);
     let stats = parse_stats(mon, &declared_stats);
+    // The typing *before* Tera, which is what poke-engine wants in `types` even after the Tera
+    // has been used: `stab_modifier` keeps STAB on these types and `get_defending_types`
+    // substitutes `tera_type` itself, so collapsing this to the Tera type would turn a new Tera
+    // type into a bogus 2x STAB and delete the real one.
     let types = TypePair {
         primary: entry.types[0].to_string(),
         secondary: entry.types[1].to_string(),
     };
+    // Declared Tera type (`teraType`), falling back to the primary type if the request omits it.
+    let species_tera = declare_terastallize
+        .clone()
+        .unwrap_or_else(|| entry.types[0].to_string());
     let ability_id = ability.unwrap_or_else(|| entry.ability.to_string());
 
     PokemonSlot::Known(Pokemon {
@@ -196,8 +243,8 @@ fn build_slot(mon: &Value, active_entry: Option<&Value>) -> PokemonSlot {
         weight_kg: entry.weight_kg,
         moves,
         mega_evolved: false,
-        terastallized: false,
-        tera_type: entry.types[0].to_string(),
+        terastallized: is_terastallized.is_some(),
+        tera_type: species_tera,
     })
 }
 

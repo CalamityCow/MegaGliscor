@@ -12,7 +12,7 @@
 
 use poke_engine::mcts::perform_mcts;
 use poke_engine::state::State;
-use state_contract::{protocol, request};
+use state_contract::{protocol, request, BattleStateV1, PokemonSlot};
 use std::time::Duration;
 
 // Required once per crate when using proc-macro-only (no .udl file) mode.
@@ -169,33 +169,42 @@ pub struct PreparedState {
 /// could not identify comes back as an `error` with the offending slots named.
 #[uniffi::export]
 pub fn prepare_state(log: String, request_json: String) -> PreparedState {
-    fn fail(message: String) -> PreparedState {
-        PreparedState {
-            poke_state: String::new(),
-            contract_json: String::new(),
-            degraded: Vec::new(),
-            error: Some(message),
-        }
-    }
-
-    let perspective = request::perspective_of(&request_json);
-    let mut state = protocol::parse_log(&log, &perspective);
-
-    if let Err(errors) = request::apply_request(&mut state, &request_json) {
-        return fail(errors.join("; "));
-    }
+    let state = match track(&log, &request_json) {
+        Ok(state) => state,
+        Err(message) => return failed(message),
+    };
 
     let (complete, degraded) = match state.complete() {
         Ok(pair) => pair,
-        Err(errors) => return fail(errors.join("; ")),
+        Err(errors) => return failed(errors.join("; ")),
     };
 
-    let contract_json = match complete.to_canonical_json() {
+    prepared_from(&complete, degraded)
+}
+
+/// Replays `log` and overlays `request_json`, the two steps every pipeline entry point shares.
+fn track(log: &str, request_json: &str) -> Result<BattleStateV1, String> {
+    let perspective = request::perspective_of(request_json);
+    let mut state = protocol::parse_log(log, &perspective);
+    request::apply_request(&mut state, request_json).map_err(|errors| errors.join("; "))?;
+    Ok(state)
+}
+
+/// Serializes one already-resolved state, keeping the canonical JSON even when the simulator
+/// string is rejected so a dump still shows what the pipeline built.
+fn prepared_from(state: &BattleStateV1, degraded: Vec<String>) -> PreparedState {
+    let contract_json = match state.to_canonical_json() {
         Ok(json) => json,
-        Err(errors) => return fail(errors.join("; ")),
+        Err(errors) => {
+            return PreparedState {
+                poke_state: String::new(),
+                contract_json: String::new(),
+                degraded,
+                error: Some(errors.join("; ")),
+            };
+        }
     };
-
-    match complete.to_poke_engine_state() {
+    match state.to_poke_engine_state() {
         Ok(poke_state) => PreparedState {
             poke_state,
             contract_json,
@@ -209,4 +218,70 @@ pub fn prepare_state(log: String, request_json: String) -> PreparedState {
             error: Some(errors.join("; ")),
         },
     }
+}
+
+/// Error result shared by the pipeline entry points.
+fn failed(message: String) -> PreparedState {
+    PreparedState {
+        poke_state: String::new(),
+        contract_json: String::new(),
+        degraded: Vec::new(),
+        error: Some(message),
+    }
+}
+
+/// Builds `count` determinized states from the same tracked battle.
+///
+/// World 0 is always the most-likely usage set for every unknown slot (the same state
+/// [`prepare_state`] produces); worlds 1.. are sampled from the usage frequency tables, with
+/// `seed` making the draw reproducible. The client runs the search on each world and averages
+/// the root choice.
+///
+/// Falls back to exactly one state (the single-set path) when `count <= 1` or the battle has
+/// no unknown slots. A tracking or sampling failure comes back as a single entry with `error`
+/// set, so the caller can fall back to [`prepare_state`].
+#[uniffi::export]
+pub fn prepare_determinizations(
+    log: String,
+    request_json: String,
+    count: u32,
+    seed: u64,
+) -> Vec<PreparedState> {
+    let state = match track(&log, &request_json) {
+        Ok(state) => state,
+        Err(message) => return vec![failed(message)],
+    };
+
+    let has_unknown = [&state.sides.one, &state.sides.two]
+        .iter()
+        .any(|side| side.team.iter().any(|slot| matches!(slot, PokemonSlot::Unknown(_))));
+
+    if count <= 1 || !has_unknown {
+        let (complete, degraded) = match state.complete() {
+            Ok(pair) => pair,
+            Err(errors) => return vec![failed(errors.join("; "))],
+        };
+        return vec![prepared_from(&complete, degraded)];
+    }
+
+    let hypotheses = match state.sample_hypotheses(count as usize, seed) {
+        Ok(hypotheses) => hypotheses,
+        Err(errors) => return vec![failed(errors.join("; "))],
+    };
+
+    let mut out = Vec::with_capacity(hypotheses.len());
+    for hypothesis in &hypotheses {
+        let determinized = match state.determinize(hypothesis) {
+            Ok(state) => state,
+            Err(errors) => return vec![failed(errors.join("; "))],
+        };
+        let label = hypothesis.label.clone().unwrap_or_else(|| "hypothesis".to_string());
+        let degraded = vec![format!(
+            "determinization '{label}' (weight {:.3}): unknown slots filled from the usage table ({})",
+            hypothesis.weight,
+            state_contract::usage::source()
+        )];
+        out.push(prepared_from(&determinized, degraded));
+    }
+    out
 }

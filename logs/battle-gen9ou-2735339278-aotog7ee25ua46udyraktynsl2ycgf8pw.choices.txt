@@ -1,0 +1,8 @@
+# battle-gen9ou-2735339278-aotog7ee25ua46udyraktynsl2ycgf8pw — choices sent by the bot
+# turn 0 — sent: team 612345 (rqid=3)
+# turn 1 — sent: move 1 (rqid=5)
+# turn 2 — sent: switch 4 (rqid=9)
+# turn 3 — sent: move 2 (rqid=11)
+# turn 4 — sent: move 3 (rqid=13)
+# turn 4 — sent: switch 2 (rqid=15)
+# turn 5 — sent: move 2 terastallize (rqid=17)

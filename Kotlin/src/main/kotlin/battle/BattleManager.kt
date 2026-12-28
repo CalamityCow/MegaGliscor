@@ -2,6 +2,8 @@ package battle
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
@@ -25,6 +27,12 @@ class BattleManager(
     /** Room id to handler. Mutated only from the scope's coroutines. */
     private val activeBattles = mutableMapOf<String, BattleHandler>()
 
+    /** Backing flow for [battleEnded]; extra buffer so an emit during cleanup never suspends. */
+    private val _battleEnded = MutableSharedFlow<String>(extraBufferCapacity = 8)
+
+    /** Room ids whose battle finished and were removed from the registry (used by [Ladder]). */
+    val battleEnded: SharedFlow<String> = _battleEnded
+
     init {
         // Auto-spawn handlers for battle rooms the distributor discovers.
         // This is what makes the bot respond even if the lobby never announced the battle.
@@ -39,14 +47,15 @@ class BattleManager(
     /**
      * Starts tracking a battle room and returns the handler that will process its messages.
      *
+     * Idempotent: `|updatesearch|` and the distributor's auto-discovery can both report the
+     * same room, and a repeated call returns the existing handler instead of failing.
+     *
      * @param roomId The battle room identifier to track.
-     * @return The newly created battle handler.
-     * @throws IllegalStateException If the room is already being tracked.
+     * @return The handler tracking the room, newly created or already active.
      */
     fun startBattle(roomId: String): BattleHandler {
-        if (roomId in activeBattles) {
-            error("Battle $roomId already tracked")
-        }
+        val existing = activeBattles[roomId]
+        if (existing != null) return existing
 
         val channel = MessageDistributor.registerRoom(roomId)
         val handler = BattleHandler(roomId, channel, send, scope)
@@ -56,10 +65,14 @@ class BattleManager(
             handler.job.join()
             activeBattles.remove(roomId)
             MessageDistributor.unregisterRoom(roomId)
+            _battleEnded.emit(roomId)
         }
 
         return handler
     }
+
+    /** Number of battle rooms currently tracked; 0 means the bot is free to search again. */
+    fun activeBattleCount(): Int = activeBattles.size
 
     /**
      * Stops the handler for a single battle room if it is currently active.

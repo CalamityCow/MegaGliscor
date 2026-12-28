@@ -31,6 +31,8 @@ pub mod dex_gen9;
 pub mod protocol;
 pub mod request;
 pub mod sample;
+pub mod usage;
+mod usage_gen9;
 
 // ---------------------------------------------------------------------------
 // Document
@@ -68,7 +70,7 @@ pub struct Meta {
     pub unparsed: Vec<String>,
 }
 
-/// Both seats. `one` is the perspective seat; [`BattleStateV1::our_side`] resolves the mapping.
+/// Both seats. `one` is always the perspective seat (see [`BattleStateV1::our_side`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Sides {
     pub one: SideState,
@@ -715,30 +717,22 @@ impl BattleStateV1 {
     }
 
     /// The side the state is written from.
+    ///
+    /// `sides.one` is always the perspective seat, whichever player label that seat has: the
+    /// protocol tracker and the request overlay both write it there. So this must not switch on
+    /// `meta.perspective`; doing so put our team on the opponent's side whenever we were `p2`.
     pub fn our_side(&self) -> &SideState {
-        if self.meta.perspective == "p1" {
-            &self.sides.one
-        } else {
-            &self.sides.two
-        }
+        &self.sides.one
     }
 
     /// The opponent's side.
     pub fn their_side(&self) -> &SideState {
-        if self.meta.perspective == "p1" {
-            &self.sides.two
-        } else {
-            &self.sides.one
-        }
+        &self.sides.two
     }
 
     /// The side the state is written from, mutably.
     pub fn our_side_mut(&mut self) -> &mut SideState {
-        if self.meta.perspective == "p1" {
-            &mut self.sides.one
-        } else {
-            &mut self.sides.two
-        }
+        &mut self.sides.one
     }
 
     /// Fills every unknown slot that has a known species, using the vendored species table.
@@ -812,6 +806,92 @@ impl BattleStateV1 {
         } else {
             Err(errs)
         }
+    }
+
+    /// Builds `count` weighted hypotheses for the unknown (species-known) slots.
+    ///
+    /// Hypothesis 0 is the usage mode (the same set [`BattleStateV1::complete`] would fill),
+    /// and the rest are drawn from the usage frequency tables with `seed`. Every hypothesis
+    /// covers all six team slots so [`BattleStateV1::determinize`] can resolve both sides:
+    /// unknown slots get a concrete Pokémon, known slots are skipped by `determinize` and
+    /// carry no weight. Duplicate samples are kept as separate, equally weighted worlds.
+    ///
+    /// Fails when an unknown slot has no species yet, two sides want different species at the
+    /// same index, or a species has no usage row or is not in the vendored table.
+    pub fn sample_hypotheses(&self, count: usize, seed: u64) -> Result<Vec<Hypothesis>, Vec<String>> {
+        if count == 0 {
+            return Err(vec!["determinization count must be at least 1".to_string()]);
+        }
+
+        // One entry per team index: the species and revealed facts the hypothesis must cover.
+        let mut wanted: Vec<Option<(String, Revealed)>> = vec![None; 6];
+        for (side_label, side) in [("sides.one", &self.sides.one), ("sides.two", &self.sides.two)] {
+            for (index, slot) in side.team.iter().enumerate() {
+                let PokemonSlot::Unknown(unknown) = slot else {
+                    continue;
+                };
+                let Some(species) = unknown.species.clone() else {
+                    return Err(vec![format!(
+                        "{side_label}.team[{index}] has no species yet; cannot determinize"
+                    )]);
+                };
+                match &wanted[index] {
+                    Some((existing, _)) if *existing != species => {
+                        return Err(vec![format!(
+                            "team slot {index} is '{existing}' on one side and '{species}' on the other; \
+                             one hypothesis team cannot cover both"
+                        )]);
+                    }
+                    Some(_) => {}
+                    None => wanted[index] = Some((species, unknown.revealed.clone())),
+                }
+            }
+        }
+
+        let mut rng = usage::Rng::new(seed);
+        let mut hypotheses = Vec::with_capacity(count);
+        for world in 0..count {
+            let mut team = Vec::with_capacity(6);
+            for slot in &wanted {
+                match slot {
+                    Some((species, revealed)) => {
+                        let assumed = if world == 0 {
+                            usage::mode(species, revealed)
+                        } else {
+                            usage::sample(species, revealed, &mut rng)
+                        };
+                        let Some(assumed) = assumed else {
+                            return Err(vec![format!(
+                                "species '{species}' has no usage row; cannot determinize"
+                            )]);
+                        };
+                        let Some(pokemon) =
+                            dex::build_pokemon(species, revealed, dex::DECLARED_LEVEL, &assumed)
+                        else {
+                            return Err(vec![format!(
+                                "species '{species}' is not in the vendored table"
+                            )]);
+                        };
+                        team.push(PokemonSlot::Known(pokemon));
+                    }
+                    None => team.push(PokemonSlot::Unknown(UnknownSlot {
+                        species: None,
+                        nickname: None,
+                        revealed: Revealed::default(),
+                    })),
+                }
+            }
+            hypotheses.push(Hypothesis {
+                weight: 1.0 / count as f32,
+                label: Some(if world == 0 {
+                    "usage-most-likely".to_string()
+                } else {
+                    format!("usage-sample-{world}")
+                }),
+                team,
+            });
+        }
+        Ok(hypotheses)
     }
 
     /// Serializes to poke-engine's state string.

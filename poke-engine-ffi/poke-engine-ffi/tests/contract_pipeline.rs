@@ -36,8 +36,10 @@ fn request_plus_log_produces_a_playable_state() {
         "one note per filled opponent slot: {degraded:#?}"
     );
     assert!(
-        degraded.iter().all(|note| note.contains("85-EV")),
-        "notes must say what was assumed: {degraded:#?}"
+        degraded
+            .iter()
+            .all(|note| note.contains("usage-based most-likely set")),
+        "notes must say what was assumed and where it came from: {degraded:#?}"
     );
 
     let json = complete.to_canonical_json().expect("completed state is valid");
@@ -76,6 +78,37 @@ fn request_plus_log_produces_a_playable_state() {
         normalized,
         "poke-engine normalization stays idempotent"
     );
+}
+
+/// The determinization entry point returns one serializable world per sample, world 0 equals the
+/// single-set fill, and `count = 1` collapses back to exactly one state.
+#[test]
+fn prepare_determinizations_returns_serializable_worlds() {
+    let log = fixture("protocol-mini.txt");
+    let request_json = fixture("request-mini.json");
+
+    let single = poke_engine_ffi::prepare_state(log.clone(), request_json.clone());
+    assert!(single.error.is_none(), "single-set prep works: {:?}", single.error);
+
+    let worlds = poke_engine_ffi::prepare_determinizations(log.clone(), request_json.clone(), 4, 7);
+    assert_eq!(worlds.len(), 4, "one world per sample");
+    let errors: Vec<_> = worlds.iter().map(|w| w.error.clone()).collect();
+    assert!(errors.iter().all(|e| e.is_none()), "worlds serialize: {errors:?}");
+    assert_eq!(
+        worlds[0].poke_state, single.poke_state,
+        "world 0 is the same usage-based set as the single-set path"
+    );
+    assert!(
+        worlds.iter().any(|w| w.poke_state != worlds[0].poke_state),
+        "sampled worlds should differ from the most-likely set"
+    );
+    for world in &worlds {
+        let parsed = State::deserialize(&world.poke_state);
+        assert!(!parsed.serialize().is_empty());
+    }
+
+    let collapsed = poke_engine_ffi::prepare_determinizations(log, request_json, 1, 7);
+    assert_eq!(collapsed.len(), 1, "count 1 is the single-set fallback");
 }
 
 #[test]

@@ -49,6 +49,15 @@ class BattleHandler(
      */
     private val protocolLog = StringBuilder()
 
+    /** Latest `|turn|N`, used to label exported choice lines. */
+    private var currentTurn = 0
+
+    /** Choices the bot sent, in order; exported next to the protocol log when the battle ends. */
+    private val decisions = mutableListOf<String>()
+
+    /** Guards [exportLog] so the log is written once, whether the room ended or was cancelled. */
+    private var exported = false
+
     /**
      * Protocol commands that carry no information this handler acts on.
      *
@@ -127,6 +136,7 @@ class BattleHandler(
                 LoggerConfigs.generalLogger.i { "BattleHandler cancelled for $roomId" }
                 throw e
             } finally {
+                exportLog()
                 LoggerConfigs.generalLogger.i { "BattleHandler ended for $roomId" }
             }
         }
@@ -253,6 +263,7 @@ class BattleHandler(
     /** Handles `|turn|N`. The Rust tracker also consumes this from the log. */
     private fun handleTurn(parts: List<String>) {
         val turn = parts.getOrNull(2)?.toIntOrNull() ?: return
+        currentTurn = turn
         LoggerConfigs.battleLogger.i { "Battle $roomId — Turn $turn" }
     }
 
@@ -293,8 +304,8 @@ class BattleHandler(
      *
      * - empty payload — we are waiting on the opponent, nothing to send;
      * - `wait: true` — same, but explicitly flagged;
-     * - `teamPreview: true` — choose a lead/order (currently hardcoded);
-     * - `forceSwitch` — replace a fainted active (currently hardcoded);
+     * - `teamPreview: true` — choose a lead (engine-ranked, order left in team order);
+     * - `forceSwitch` — replace a fainted active (engine-ranked, always a legal slot);
      * - `active` — a normal move request (the only engine-driven decision).
      */
     private suspend fun handleRequest(parts: List<String>) {
@@ -322,14 +333,16 @@ class BattleHandler(
         when {
             teamPreview -> {
                 LoggerConfigs.battleLogger.i { "Battle $roomId — team preview" }
-                // Default: keep current order. Replace with engine later.
-                sendChoice("team 123456")
+                // Same search as a turn: the contract's `team_preview` flag makes the engine's
+                // root options the six leads instead of moves.
+                sendChoice(PokeEngineWrapper.getBestLead(protocolLog.toString(), request))
             }
 
             forceSwitch != null -> {
                 LoggerConfigs.battleLogger.i { "Battle $roomId — force switch required" }
-                // Default: switch to slot 2. Replace with engine later.
-                sendChoice("switch 2")
+                // The contract sets our side's `force_switch`, which is what makes poke-engine
+                // offer switches; the wrapper guarantees the answer is a legal slot.
+                sendChoice(PokeEngineWrapper.getBestSwitch(protocolLog.toString(), request))
             }
 
             active != null -> {
@@ -337,7 +350,7 @@ class BattleHandler(
                 // Use poke-engine MCTS to find the best move
                 // The whole protocol log is replayed in Rust: the request carries only our side.
                 val bestChoice =
-                    PokeEngineWrapper.getBestMove(protocolLog.toString(), request, timeMsForSearch = 1000)
+                    PokeEngineWrapper.getBestMove(protocolLog.toString(), request)
                 if (bestChoice != null) {
                     sendChoice(bestChoice)
                 } else {
@@ -369,13 +382,27 @@ class BattleHandler(
                 "$roomId|/choose $choice"
             }
         send(payload)
+        decisions.add("# turn $currentTurn — sent: $choice (rqid=$rqid)")
         LoggerConfigs.battleLogger.i { "Battle $roomId — sent: $choice (rqid=$rqid)" }
     }
 
-    /** Logs the end reason and cancels this room's loop; [BattleManager] then unregisters it. */
+    /** Logs the end reason, exports the battle log, and cancels this room's loop; [BattleManager] then unregisters it. */
     private suspend fun handleBattleEnd(reason: String) {
         LoggerConfigs.battleLogger.i { "Battle $roomId ended ($reason)" }
+        exportLog()
         job.cancel()
+    }
+
+    /** Writes the protocol log and sent choices to disk once. Failures are logged, never thrown. */
+    private fun exportLog() {
+        if (exported) return
+        exported = true
+        try {
+            val files = BattleLogExport.export(roomId, protocolLog.toString(), decisions.toList())
+            LoggerConfigs.generalLogger.i { "Exported battle log: ${files.joinToString(", ") { it.absolutePath }}" }
+        } catch (e: Exception) {
+            LoggerConfigs.generalLogger.w(e) { "Could not export battle log for $roomId" }
+        }
     }
 
     /** Cancels the message loop. Idempotent; safe to call from shutdown or a battle end. */

@@ -2,6 +2,7 @@
 
 import TeamManagement.pokepasteToPackedStringFromResource
 import battle.BattleManager
+import battle.Ladder
 import config.Config
 import config.LoggerConfigs
 import config.LoggerConfigs.generalLogger
@@ -90,11 +91,15 @@ fun main(): Unit =
 //        )
 
         // 6. Do battle stuffs
-        // A direct challenge keeps testing deterministic: no ladder rating is at stake and you
-        // know which account the bot will face. Swap for searchBattle to play the ladder.
-        sendChallenge("calamitycow", "gen9ou")
-
-        // For Laddering: PSInterface.searchBattle("gen9randombattle")
+        // `PS_OPPONENT` set → one direct challenge (no ladder rating at stake, known opponent).
+        // Unset → ladder: search the format, and search again after every battle.
+        val opponent = Config.opponent
+        if (opponent != null) {
+            LoggerConfigs.generalLogger.i { "Challenging $opponent in ${Config.battleFormat}" }
+            sendChallenge(opponent, Config.battleFormat)
+        } else {
+            Ladder(Config.battleFormat, battleManager, this).start()
+        }
 
         awaitCancellation()
     }

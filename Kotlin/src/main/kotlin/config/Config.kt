@@ -32,4 +32,79 @@ object Config {
 
     /** WebSocket endpoint (`PS_ADDRESS`), including the `/showdown/websocket` path. */
     val address = env["PS_ADDRESS"] ?: error("ADDRESS not found in env variables")
+
+    /**
+     * Number of determinization worlds per decision (`DETERMINIZATIONS`), or 1 for the plain
+     * single-set search.
+     *
+     * The process environment wins over the env file so a run can override it without editing
+     * anything: `DETERMINIZATIONS=8 ./gradlew :run`. Values below 1, or a missing or malformed
+     * value, fall back to 1, which keeps the single-set behavior.
+     */
+    val determinizations: Int =
+        (System.getenv("DETERMINIZATIONS") ?: env["DETERMINIZATIONS"])
+            ?.trim()
+            ?.toIntOrNull()
+            ?.coerceAtLeast(1)
+            ?: 1
+
+    /**
+     * Search budget per decision in milliseconds (`SEARCH_TIME_MS`).
+     *
+     * The default of 2000 ms doubles the search depth compared with the old fixed 1000 ms while
+     * staying inside Showdown's 150-second battle timer for a normal-length game. The process
+     * environment wins over the env file: `SEARCH_TIME_MS=5000 ./gradlew :run`. Values below 50
+     * ms, or a missing or malformed value, fall back to 2000.
+     */
+    val searchTimeMs: Long =
+        (System.getenv("SEARCH_TIME_MS") ?: env["SEARCH_TIME_MS"])
+            ?.trim()
+            ?.toLongOrNull()
+            ?.coerceAtLeast(50)
+            ?: 2000
+
+    /**
+     * Score lead a Tera option must have over the best non-Tera option (`TERA_MARGIN`).
+     *
+     * Root scores are close on quiet turns: in a saved turn the Tera move scored 0.4876 against
+     * 0.4867 for the same move without Tera, and the bot spent its Tera on that noise. A Tera
+     * option is now taken only when it beats the best plain option by this margin. 0 turns the
+     * check off. The default is 0.02, about 6 points on the engine's internal evaluation scale.
+     * The process environment wins over the env file.
+     */
+    val teraMargin: Double =
+        (System.getenv("TERA_MARGIN") ?: env["TERA_MARGIN"])
+            ?.trim()
+            ?.toDoubleOrNull()
+            ?.coerceAtLeast(0.0)
+            ?: 0.02
+
+    /**
+     * Format for challenges and ladder search (`BATTLE_FORMAT`), e.g. `gen9ou` or
+     * `gen9randombattle`. The process environment wins over the env file.
+     */
+    val battleFormat: String =
+        (System.getenv("BATTLE_FORMAT") ?: env["BATTLE_FORMAT"])
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: "gen9ou"
+
+    /**
+     * Showdown user to challenge (`PS_OPPONENT`). When empty or missing the bot plays the
+     * ladder instead: it searches [battleFormat] and searches again after every battle.
+     */
+    val opponent: String? =
+        (System.getenv("PS_OPPONENT") ?: env["PS_OPPONENT"])
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+
+    /**
+     * Directory for exported battle logs (`BATTLE_LOG_DIR`). Absolute so the files land in the
+     * same place regardless of the directory Gradle or the launcher runs from.
+     */
+    val battleLogDir: String =
+        (System.getenv("BATTLE_LOG_DIR") ?: env["BATTLE_LOG_DIR"])
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: "/Users/jayden/Documents/MegaGliscor/logs"
 }

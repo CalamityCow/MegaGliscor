@@ -801,6 +801,8 @@ internal object IntegrityCheckingUniffiLib {
 
     external fun uniffi_poke_engine_ffi_checksum_func_legal_options(): Int
 
+    external fun uniffi_poke_engine_ffi_checksum_func_prepare_determinizations(): Int
+
     external fun uniffi_poke_engine_ffi_checksum_func_prepare_state(): Int
 
     external fun uniffi_poke_engine_ffi_checksum_func_test_connection(): Int
@@ -829,6 +831,14 @@ internal object UniffiLib {
 
     external fun uniffi_poke_engine_ffi_fn_func_legal_options(
         `stateStr`: RustBuffer.ByValue,
+        uniffi_out_err: UniffiRustCallStatus,
+    ): RustBuffer.ByValue
+
+    external fun uniffi_poke_engine_ffi_fn_func_prepare_determinizations(
+        `log`: RustBuffer.ByValue,
+        `requestJson`: RustBuffer.ByValue,
+        `count`: Int,
+        `seed`: Long,
         uniffi_out_err: UniffiRustCallStatus,
     ): RustBuffer.ByValue
 
@@ -1064,6 +1074,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_poke_engine_ffi_checksum_func_legal_options() != 41998) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_poke_engine_ffi_checksum_func_prepare_determinizations() != 17258) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_poke_engine_ffi_checksum_func_prepare_state() != 23801) {
@@ -1554,6 +1567,34 @@ public object FfiConverterSequenceTypeMoveResult : FfiConverterRustBuffer<List<M
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypePreparedState : FfiConverterRustBuffer<List<PreparedState>> {
+    override fun read(buf: ByteBuffer): List<PreparedState> {
+        val len = buf.getInt()
+        return List<PreparedState>(len) {
+            FfiConverterTypePreparedState.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<PreparedState>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypePreparedState.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(
+        value: List<PreparedState>,
+        buf: ByteBuffer,
+    ) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypePreparedState.write(it, buf)
+        }
+    }
+}
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceSequenceString : FfiConverterRustBuffer<List<List<kotlin.String>>> {
     override fun read(buf: ByteBuffer): List<List<kotlin.String>> {
         val len = buf.getInt()
@@ -1642,6 +1683,36 @@ fun `legalOptions`(`stateStr`: kotlin.String): List<List<kotlin.String>> =
     FfiConverterSequenceSequenceString.lift(
         uniffiRustCall { _status ->
             UniffiLib.uniffi_poke_engine_ffi_fn_func_legal_options(FfiConverterString.lower(`stateStr`), _status)
+        },
+    )
+
+/**
+ * Builds `count` determinized states from the same tracked battle.
+ *
+ * World 0 is always the most-likely usage set for every unknown slot (the same state
+ * [`prepare_state`] produces); worlds 1.. are sampled from the usage frequency tables, with
+ * `seed` making the draw reproducible. The client runs the search on each world and averages
+ * the root choice.
+ *
+ * Falls back to exactly one state (the single-set path) when `count <= 1` or the battle has
+ * no unknown slots. A tracking or sampling failure comes back as a single entry with `error`
+ * set, so the caller can fall back to [`prepare_state`].
+ */
+fun `prepareDeterminizations`(
+    `log`: kotlin.String,
+    `requestJson`: kotlin.String,
+    `count`: kotlin.UInt,
+    `seed`: kotlin.ULong,
+): List<PreparedState> =
+    FfiConverterSequenceTypePreparedState.lift(
+        uniffiRustCall { _status ->
+            UniffiLib.uniffi_poke_engine_ffi_fn_func_prepare_determinizations(
+                FfiConverterString.lower(`log`),
+                FfiConverterString.lower(`requestJson`),
+                FfiConverterUInt.lower(`count`),
+                FfiConverterULong.lower(`seed`),
+                _status,
+            )
         },
     )
 
