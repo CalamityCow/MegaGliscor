@@ -32,8 +32,11 @@ object PSInterface {
     suspend fun connectAndLogin(player: BotPlayer) {
         WebsocketClient.setAddress(player.address)
         WebsocketClient.connect()
-        val challstr = returnChallstr()
-        val assertion = getAssertion(player, challstr)
+        // A local Showdown server runs with --no-security, so it takes `/trn name,0,` with no
+        // token. Only the public server needs the login POST to play.pokemonshowdown.com.
+        val local =
+            player.address.startsWith("ws://localhost") || player.address.startsWith("ws://127.0.0.1")
+        val assertion = if (local) "" else getAssertion(player, returnChallstr())
         WebsocketClient.sendMessage("|/trn ${player.user},0,$assertion")
         LoggerConfigs.websocketLogger.i { "Successfully logged in as ${player.user}" }
     }

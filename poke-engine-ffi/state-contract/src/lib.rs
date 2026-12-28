@@ -1140,12 +1140,14 @@ fn poke_weather_token(kind: WeatherKind) -> &'static str {
 }
 
 fn poke_terrain_token(kind: TerrainKind) -> &'static str {
+    // poke-engine's `Terrain` variant names are the full words; a bare `GRASSY` makes
+    // `State::deserialize` panic (confirmed against the crate, issue found by `eval_state`).
     match kind {
         TerrainKind::None => "NONE",
-        TerrainKind::Electric => "ELECTRIC",
-        TerrainKind::Grassy => "GRASSY",
-        TerrainKind::Misty => "MISTY",
-        TerrainKind::Psychic => "PSYCHIC",
+        TerrainKind::Electric => "ELECTRICTERRAIN",
+        TerrainKind::Grassy => "GRASSYTERRAIN",
+        TerrainKind::Misty => "MISTYTERRAIN",
+        TerrainKind::Psychic => "PSYCHICTERRAIN",
     }
 }
 

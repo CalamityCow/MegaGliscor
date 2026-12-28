@@ -8,7 +8,8 @@ Each row has:
 - `battle`, `turn`, `rqid`, `kind` (`move` / `force_switch` / `team_preview`);
 - `choice` (the Showdown string the bot sent) and `action` (parsed form);
 - `request` (the raw `|request|` JSON, authoritative for our side);
-- `state` (the completed BattleStateV1 the engine searched) and `degraded` (its assumptions);
+- `state` (the completed BattleStateV1 the engine searched), `poke_state` (the same state as
+  the simulator string) and `degraded` (its assumptions);
 - `outcome`: 1.0 win, 0.0 loss, 0.5 tie, null if the log has no result;
 - `error`: pipeline error string, or null.
 
@@ -169,6 +170,7 @@ def export(logs_dir: Path, out_path: Path, binary: Path) -> Dict[str, int]:
                     "action": parse_action(choice),
                     "request": record.get("request"),
                     "state": record.get("contract"),
+                    "poke_state": record.get("poke_state"),
                     "degraded": record.get("degraded"),
                     "error": record.get("error"),
                     "our_name": our_name,

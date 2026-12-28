@@ -21,17 +21,17 @@ object Config {
             filename = "dev.env"
         }
 
-    /** Showdown username (`PS_USERNAME`); passed to [BotPlayer.user]. */
-    val username = env["PS_USERNAME"] ?: error("USERNAME not found in environment variables")
+    /** Showdown username (`PS_USERNAME`); passed to [BotPlayer.user]. Process env wins. */
+    val username: String = System.getenv("PS_USERNAME") ?: env["PS_USERNAME"] ?: error("USERNAME not found in environment variables")
 
-    /** Showdown password (`PS_PASSWORD`); used only for the login assertion. */
-    val password = env["PS_PASSWORD"] ?: error("PASSWORD not found in env variables")
+    /** Showdown password (`PS_PASSWORD`); used only for the login assertion. Process env wins. */
+    val password: String = System.getenv("PS_PASSWORD") ?: env["PS_PASSWORD"] ?: error("PASSWORD not found in env variables")
 
-    /** Avatar id (`PS_AVATAR`), e.g. a trainer sprite name. */
-    val avatar = env["PS_AVATAR"] ?: error("AVATAR not found in env variables")
+    /** Avatar id (`PS_AVATAR`), e.g. a trainer sprite name. Process env wins. */
+    val avatar: String = System.getenv("PS_AVATAR") ?: env["PS_AVATAR"] ?: error("AVATAR not found in env variables")
 
-    /** WebSocket endpoint (`PS_ADDRESS`), including the `/showdown/websocket` path. */
-    val address = env["PS_ADDRESS"] ?: error("ADDRESS not found in env variables")
+    /** WebSocket endpoint (`PS_ADDRESS`), including the `/showdown/websocket` path. Process env wins. */
+    val address: String = System.getenv("PS_ADDRESS") ?: env["PS_ADDRESS"] ?: error("ADDRESS not found in env variables")
 
     /**
      * Number of determinization worlds per decision (`DETERMINIZATIONS`), or 1 for the plain
@@ -97,6 +97,18 @@ object Config {
         (System.getenv("PS_OPPONENT") ?: env["PS_OPPONENT"])
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
+
+    /**
+     * Folder of pokepaste team files used for self-play (`TRAINING_TEAMS_DIR`).
+     *
+     * In challenge mode (`PS_OPPONENT` set) the bot picks one random file before each battle.
+     * Falls back to the fixed blimbal team when the folder is missing or empty. Process env wins.
+     */
+    val trainingTeamsDir: String =
+        (System.getenv("TRAINING_TEAMS_DIR") ?: env["TRAINING_TEAMS_DIR"])
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: "/Users/jayden/Documents/MegaGliscor/Kotlin/src/main/resources/trainingteams"
 
     /**
      * Directory for exported battle logs (`BATTLE_LOG_DIR`). Absolute so the files land in the

@@ -2,11 +2,14 @@
 package lobby
 
 import battle.BattleManager
+import config.Config
+import config.LoggerConfigs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.serialization.json.*
 import protocol.MessageDistributor
+import protocol.PSInterface
 import protocol.PSMessage
 
 /**
@@ -41,6 +44,7 @@ class LobbyHandler(
             when {
                 line.startsWith("|updatesearch|") -> handleUpdateSearch(line)
                 line.startsWith("|challenges|") -> handleChallenges(line)
+                line.startsWith("|pm|") -> handlePrivateMessage(line)
                 // TODO: Add more handlers for other global messages as needed
             }
         }
@@ -73,6 +77,40 @@ class LobbyHandler(
      * a battle it is not prepared for.
      */
     private fun handleChallenges(line: String) {
-        // TODO: auto-accept logic
+        // Auto-accept is driven by the PM text in `handlePrivateMessage`.
+    }
+
+    /**
+     * Accepts a battle challenge from the configured opponent (`PS_OPPONENT`) only.
+     *
+     * Showdown sends a challenge as `|pm|\u2605Sender|\u2605Receiver|/challenge <format>|...`.
+     * Self-play uses this so a local Foul Play bot can challenge us again after each battle.
+     * Any other sender is ignored.
+     */
+    private suspend fun handlePrivateMessage(line: String) {
+        val opponent = Config.opponent ?: return
+        val parts = line.split("|")
+        if (parts.size < 5 || parts[1] != "pm") return
+        val sender =
+            parts[2]
+                .trim()
+                .removePrefix("\u2605")
+                .removePrefix("\u2606")
+                .removePrefix("!")
+                .removePrefix("\u203d")
+        val text = parts[4]
+        if (!sender.equals(opponent, ignoreCase = true)) return
+        if (!text.startsWith("/challenge ")) return
+        // Self-play: use a new random training team for this battle before accepting.
+        val trainingTeam = TeamManagement.randomPackedTeamFromDirectory(Config.trainingTeamsDir)
+        if (trainingTeam != null) {
+            LoggerConfigs.generalLogger.i {
+                "Accepting challenge from $sender with trainingteams/${trainingTeam.first}: $text"
+            }
+            PSInterface.setTeam(trainingTeam.second)
+        } else {
+            LoggerConfigs.generalLogger.i { "Accepting challenge from $sender: $text" }
+        }
+        PSInterface.acceptChallenge(sender)
     }
 }

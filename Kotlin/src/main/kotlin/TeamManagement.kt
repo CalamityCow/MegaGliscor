@@ -1,3 +1,5 @@
+import java.io.File
+
 /**
  * Converts human-readable pokepaste text into the packed team string Showdown's `/utm` expects.
  *
@@ -90,6 +92,24 @@ object TeamManagement {
                 ?: error("Resource not found: $resourcePath")
         val content = stream.bufferedReader().use { it.readText() }
         return pokepasteToPackedString(content)
+    }
+
+    /**
+     * Picks one random pokepaste file from a plain folder and packs it for `/utm`.
+     *
+     * Hidden files are ignored. Returns `null` when the folder is missing or has no files, so
+     * callers can fall back to a fixed team.
+     *
+     * @param dirPath filesystem path of the folder with one pokepaste per file
+     * @return `(file name, packed team)` for the chosen file, or `null`
+     */
+    fun randomPackedTeamFromDirectory(dirPath: String): Pair<String, String>? {
+        val files =
+            File(dirPath).listFiles { file -> file.isFile && !file.name.startsWith(".") }?.toList()
+                ?: return null
+        if (files.isEmpty()) return null
+        val chosen = files.random()
+        return chosen.name to pokepasteToPackedString(chosen.readText())
     }
 
     /**

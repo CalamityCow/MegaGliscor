@@ -99,7 +99,9 @@ cd contract/python && python3 -m unittest -v test_battle_state_contract
 
 - Rust: complete for M0. Types, validation, canonical JSON, determinization, poke-engine
   serialization, protocol tracker, CLI.
-- Python: reader + validation + the fixture checks it will consume. No tensor encoding yet (M3).
+- Python: reader + validation + the fixture checks it will consume, plus the feature encoder
+  (`contract/python/feature_encoder.py`): one fixed 907-number vector per state, used by both
+  training and live play. `contract/tools/export_dataset.py` turns battle logs into training rows.
 - Kotlin: **wired.** `BattleHandler` buffers the battle's protocol lines and `PokeEngineWrapper`
   calls `prepareState(log, request)` over UniFFI; the Rust side builds, fills and serializes the
   state, and the client logs the `degraded` list each turn. The hand-built serializer

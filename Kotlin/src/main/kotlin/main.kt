@@ -80,10 +80,22 @@ fun main(): Unit =
 
         LobbyHandler(battleManager, this).start()
 
-//      5. Optionally set team if format reqiures one
-        val team =
-            pokepasteToPackedStringFromResource("/gen9teams/blimbal")
-        LoggerConfigs.generalLogger.i { "Setting team: $team" }
+        // 5. Set team. Self-play (PS_OPPONENT set) picks a random team from the training
+        //    teams folder; ladder and an empty folder use the fixed blimbal team.
+        val trainingTeam =
+            if (Config.opponent != null) {
+                TeamManagement.randomPackedTeamFromDirectory(Config.trainingTeamsDir)
+            } else {
+                null
+            }
+        val team = trainingTeam?.second ?: pokepasteToPackedStringFromResource("/gen9teams/blimbal")
+        LoggerConfigs.generalLogger.i {
+            if (trainingTeam != null) {
+                "Setting team from trainingteams/${trainingTeam.first}: $team"
+            } else {
+                "Setting team: $team"
+            }
+        }
         setTeam(team)
 
 //        setTeam(

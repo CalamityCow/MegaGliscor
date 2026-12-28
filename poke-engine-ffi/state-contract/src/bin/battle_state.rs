@@ -163,16 +163,18 @@ fn dump_requests(log: &str) -> Result<(), String> {
         let mut state = protocol::parse_log(&prefix, &perspective);
         let mut degraded: Vec<String> = Vec::new();
         let mut contract = serde_json::Value::Null;
+        let mut poke_state: Option<String> = None;
         let result: Result<(), String> = (|| {
             state_contract::request::apply_request(&mut state, body)
                 .map_err(|errs| errs.join("; "))?;
             let (complete, notes) = state.complete().map_err(|errs| errs.join("; "))?;
             degraded = notes;
             let text = complete.to_canonical_json().map_err(|errs| errs.join("; "))?;
-            complete
+            let serialized = complete
                 .to_poke_engine_state()
                 .map_err(|errs| errs.join("; "))?;
             contract = serde_json::from_str(&text).map_err(|e| format!("contract json: {e}"))?;
+            poke_state = Some(serialized);
             Ok(())
         })();
 
@@ -184,6 +186,7 @@ fn dump_requests(log: &str) -> Result<(), String> {
             "perspective": perspective,
             "request": request,
             "contract": contract,
+            "poke_state": poke_state,
             "degraded": degraded,
             "error": result.err(),
         });
