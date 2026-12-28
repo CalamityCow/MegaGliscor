@@ -1,6 +1,7 @@
 package config
 
 import io.github.cdimascio.dotenv.dotenv
+import java.io.File
 
 /**
  * Environment-backed bot configuration.
@@ -11,13 +12,12 @@ import io.github.cdimascio.dotenv.dotenv
  */
 object Config {
     /**
-     * Loader for `env/dev.env`. The directory is absolute on purpose: the bot is always launched
-     * from the repository root, and a relative path would break when Gradle runs it from
-     * `Kotlin/`. Change this line if the repo moves.
+     * Loader for `env/dev.env`. The directory is resolved from the repository root so the bot
+     * works from any checkout location or OS; process env wins over file values.
      */
     private val env =
         dotenv {
-            directory = "/Users/jayden/Documents/MegaGliscor/env"
+            directory = File(RepoPaths.root, "env").path
             filename = "dev.env"
         }
 
@@ -108,7 +108,7 @@ object Config {
         (System.getenv("TRAINING_TEAMS_DIR") ?: env["TRAINING_TEAMS_DIR"])
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
-            ?: "/Users/jayden/Documents/MegaGliscor/Kotlin/src/main/resources/trainingteams"
+            ?: File(RepoPaths.root, "Kotlin/src/main/resources/trainingteams").path
 
     /**
      * Directory for exported battle logs (`BATTLE_LOG_DIR`). Absolute so the files land in the
@@ -118,5 +118,5 @@ object Config {
         (System.getenv("BATTLE_LOG_DIR") ?: env["BATTLE_LOG_DIR"])
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
-            ?: "/Users/jayden/Documents/MegaGliscor/logs"
+            ?: File(RepoPaths.root, "logs").path
 }

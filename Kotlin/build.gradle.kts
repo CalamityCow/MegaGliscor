@@ -5,6 +5,18 @@ val kotLinxVersion = "1.11.0"
 val dotENVKotlinVersion = "6.5.1"
 val logBackClassicVersion = "1.5.38"
 
+val repoRoot = project.rootDir.parent
+val cargoBin =
+    System.getenv("CARGO_BIN")?.takeIf { it.isNotBlank() }
+        ?: "${System.getProperty("user.home")}/.cargo/bin/cargo"
+val hostOs = System.getProperty("os.name").lowercase()
+val engineLibName =
+    when {
+        hostOs.contains("mac") || hostOs.contains("darwin") -> "libpoke_engine_ffi.dylib"
+        hostOs.contains("win") -> "poke_engine_ffi.dll"
+        else -> "libpoke_engine_ffi.so"
+    }
+
 plugins {
     kotlin("jvm") version "2.3.21"
     kotlin("plugin.serialization") version "2.3.21"
@@ -56,7 +68,7 @@ kotlin {
         mainClass.set("engine.DebugMainKt")
         // The generated UniFFI bindings load the cdylib by name through JNA, so the debug
         // runner needs the same library path that main.kt sets at runtime.
-        jvmArgs("-Djna.library.path=${project.rootDir.parent}/poke-engine-ffi/target/release")
+        jvmArgs("-Djna.library.path=$repoRoot/poke-engine-ffi/target/release", "-Dmg.repoRoot=$repoRoot")
         // Use assembled output + runtime configuration to form classpath
         classpath =
             files("${project.buildDir}/classes/kotlin/main", "${project.buildDir}/resources/main") + configurations["runtimeClasspath"]
@@ -70,6 +82,7 @@ tasks.test {
 
 tasks.named<JavaExec>("run") {
     environment("RUST_BACKTRACE", "1")
+    jvmArgs("-Dmg.repoRoot=$repoRoot")
 }
 
 tasks.register<Exec>("buildRust") {
@@ -78,7 +91,7 @@ tasks.register<Exec>("buildRust") {
     workingDir("../poke-engine-ffi")
 
     commandLine(
-        "/Users/jayden/.cargo/bin/cargo",
+        cargoBin,
         "build",
         "--release",
     )
@@ -92,14 +105,14 @@ tasks.register<Exec>("generateUniFFI") {
     workingDir("../poke-engine-ffi")
 
     commandLine(
-        "/Users/jayden/.cargo/bin/cargo",
+        cargoBin,
         "run",
         "-p",
         "uniffi-bindgen",
         "--",
         "generate",
         "--library",
-        "target/release/libpoke_engine_ffi.dylib",
+        "target/release/$engineLibName",
         "--language",
         "kotlin",
         "--out-dir",
@@ -118,6 +131,7 @@ tasks.register<Exec>("launchBot") {
     dependsOn("installDist")
 
     environment("RUST_BACKTRACE", "1")
+    environment("MG_REPO_ROOT", repoRoot)
 
     commandLine(
         "bash",

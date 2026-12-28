@@ -15,6 +15,7 @@ import protocol.PSInterface.setAvatar
 import protocol.PSInterface.setTeam
 import protocol.WebsocketClient
 import protocol.WebsocketClient.close
+import config.RepoPaths
 
 /**
  * Process entry point: load the native engine, connect, log in and start fighting.
@@ -39,16 +40,12 @@ fun main(): Unit =
             },
         )
 
-        // JNA looks up the dylib by name; System.load below loads it eagerly so a missing or
+        // JNA looks up the library by name; System.load below loads it eagerly so a missing or
         // stale build fails here, with a clear path, instead of on the first MCTS call.
-        System.setProperty(
-            "jna.library.path",
-            "/Users/jayden/Documents/MegaGliscor/poke-engine-ffi/target/release",
-        )
-
-        System.load(
-            "/Users/jayden/Documents/MegaGliscor/poke-engine-ffi/target/release/libpoke_engine_ffi.dylib",
-        )
+        // The path comes from RepoPaths: POKE_ENGINE_LIB, MG_REPO_ROOT, or the OS default name.
+        val engineLib = RepoPaths.engineLib
+        System.setProperty("jna.library.path", engineLib.parent)
+        System.load(engineLib.absolutePath)
 
         val engineBot =
             BotPlayer(
