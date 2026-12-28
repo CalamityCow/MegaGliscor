@@ -95,6 +95,11 @@ pub struct SideState {
     pub conditions: SideConditions,
     /// Turns remaining on volatile statuses that expire (Taunt, Encore, ...).
     pub volatile_durations: VolatileDurations,
+    /// Volatile statuses on the active Pokémon, in poke-engine's spelling (`"SUBSTITUTE"`,
+    /// `"CONFUSION"`, `"QUARKDRIVESPA"`, ...). Written into the engine's side record as its
+    /// `:`-delimited bitset so the search models the effect instead of ignoring it.
+    #[serde(default)]
+    pub volatile_statuses: Vec<String>,
     /// Remaining Substitute HP; `0` when there is no Substitute.
     pub substitute_health: i16,
     /// Stat stages for the active Pokémon, `-6..=6`.
@@ -152,6 +157,10 @@ pub struct Revealed {
     pub ability: Option<String>,
     /// Tera type once `-terastallize` is seen; also implies the Tera has been used.
     pub tera_type: Option<String>,
+    /// Current typing when an ability changed it (`Libero`/`Protean` `typechange`); `None`
+    /// while the Pokémon still has its species typing.
+    #[serde(default)]
+    pub types: Option<TypePair>,
 }
 
 impl Default for Revealed {
@@ -163,6 +172,7 @@ impl Default for Revealed {
             item: None,
             ability: None,
             tera_type: None,
+            types: None,
         }
     }
 }
@@ -773,7 +783,7 @@ impl BattleStateV1 {
 
     /// Replaces every [`PokemonSlot::Unknown`] with the matching slot of `hypothesis`,
     /// then re-applies everything we know for certain (revealed HP%, status, item, ability,
-    /// Tera type and revealed moves).
+    /// Tera type, changed typing and revealed moves).
     ///
     /// Returns a state that is serializable for the simulator, or the list of slots that
     /// could not be filled.
@@ -817,7 +827,8 @@ impl BattleStateV1 {
     /// carry no weight. Duplicate samples are kept as separate, equally weighted worlds.
     ///
     /// Fails when an unknown slot has no species yet, two sides want different species at the
-    /// same index, or a species has no usage row or is not in the vendored table.
+    /// same index, or a species is not in the vendored table. A species without a usage row gets
+    /// the declared defaults, the same fallback [`BattleStateV1::complete`] uses.
     pub fn sample_hypotheses(&self, count: usize, seed: u64) -> Result<Vec<Hypothesis>, Vec<String>> {
         if count == 0 {
             return Err(vec!["determinization count must be at least 1".to_string()]);
@@ -855,16 +866,15 @@ impl BattleStateV1 {
             for slot in &wanted {
                 match slot {
                     Some((species, revealed)) => {
+                        // A species without a usage row (a rare or low-ladder pick) gets the declared
+                        // defaults instead of failing the whole determinization: one missing row
+                        // must not drop the battle back to a single assumed set.
                         let assumed = if world == 0 {
                             usage::mode(species, revealed)
                         } else {
                             usage::sample(species, revealed, &mut rng)
-                        };
-                        let Some(assumed) = assumed else {
-                            return Err(vec![format!(
-                                "species '{species}' has no usage row; cannot determinize"
-                            )]);
-                        };
+                        }
+                        .unwrap_or_default();
                         let Some(pokemon) =
                             dex::build_pokemon(species, revealed, dex::DECLARED_LEVEL, &assumed)
                         else {
@@ -965,6 +975,9 @@ fn apply_revealed(p: &mut Pokemon, r: &Revealed) {
         p.tera_type = tera.clone();
         p.terastallized = true;
     }
+    if let Some(types) = &r.types {
+        p.types = types.clone();
+    }
     // Revealed moves must occupy the same slots we observed them in.
     for (i, id) in r.moves.iter().enumerate().take(4) {
         if let Some(m) = p.moves.get_mut(i) {
@@ -1028,6 +1041,17 @@ fn validate_side(label: &str, side: &SideState, errs: &mut Vec<String>) {
     }
     if let Err(e) = side.last_used_move.poke_serialize() {
         errs.push(format!("{label}.{e}"));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for name in &side.volatile_statuses {
+        if !POKE_VOLATILES.contains(&name.as_str()) {
+            errs.push(format!(
+                "{label}.volatile_statuses has a name poke-engine does not know: {name}"
+            ));
+        }
+        if !seen.insert(name) {
+            errs.push(format!("{label}.volatile_statuses lists {name} twice"));
+        }
     }
 }
 
@@ -1148,8 +1172,7 @@ fn poke_side(side: &SideState) -> Result<String, Vec<String>> {
 
     fields.push(side.active_index.to_string());
     fields.push(side.conditions.poke_serialize());
-    // Volatile statuses are a colon-delimited bitset; empty until the tracker fills them.
-    fields.push(String::new());
+    fields.push(poke_volatiles(&side.volatile_statuses));
     fields.push(format!(
         "{};{};{};{};{};{}",
         side.volatile_durations.confusion,
@@ -1185,6 +1208,73 @@ fn poke_side(side: &SideState) -> Result<String, Vec<String>> {
 
     Ok(fields.join("="))
 }
+
+/// Formats the volatile-status bitset the way poke-engine's own `serialize` does: engine names
+/// separated by `:`. Sorted and de-duplicated so the output is deterministic.
+fn poke_volatiles(names: &[String]) -> String {
+    if names.is_empty() {
+        return String::new();
+    }
+    let mut sorted: Vec<&str> = names.iter().map(String::as_str).collect();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut out = String::new();
+    for name in sorted {
+        out.push_str(name);
+        out.push(':');
+    }
+    out
+}
+
+/// Every volatile-status name this contract may write into poke-engine's bitset.
+///
+/// Must stay a subset of poke-engine's `PokemonVolatileStatus` variants: the engine panics on a
+/// name it does not know, so `validate()` rejects anything outside this list before serialization.
+pub const POKE_VOLATILES: &[&str] = &[
+    "BOUNCE",
+    "CONFUSION",
+    "CURSE",
+    "DIG",
+    "DIVE",
+    "ELECTROSHOT",
+    "ENCORE",
+    "FLY",
+    "FOCUSENERGY",
+    "FREEZESHOCK",
+    "GEOMANCY",
+    "ICEBURN",
+    "LEECHSEED",
+    "LOCKEDMOVE",
+    "METEORBEAM",
+    "PARTIALLYTRAPPED",
+    "PERISH1",
+    "PERISH2",
+    "PERISH3",
+    "PERISH4",
+    "PHANTOMFORCE",
+    "PROTOSYNTHESISATK",
+    "PROTOSYNTHESISDEF",
+    "PROTOSYNTHESISSPA",
+    "PROTOSYNTHESISSPD",
+    "PROTOSYNTHESISSPE",
+    "QUARKDRIVEATK",
+    "QUARKDRIVEDEF",
+    "QUARKDRIVESPA",
+    "QUARKDRIVESPD",
+    "QUARKDRIVESPE",
+    "RAZORWIND",
+    "SHADOWFORCE",
+    "SKULLBASH",
+    "SKYDROP",
+    "SKYATTACK",
+    "SLOWSTART",
+    "SOLARBEAM",
+    "SOLARBLADE",
+    "SUBSTITUTE",
+    "TAUNT",
+    "TYPECHANGE",
+    "YAWN",
+];
 
 /// Serializes one Pokémon into poke-engine's `,`-delimited record.
 ///

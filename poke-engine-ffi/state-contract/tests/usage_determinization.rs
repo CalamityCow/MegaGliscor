@@ -145,7 +145,7 @@ fn sampling_is_reproducible_from_the_seed() {
 }
 
 #[test]
-fn sampling_reports_a_species_without_usage_data() {
+fn sampling_falls_back_for_a_species_without_usage_data() {
     let mut state = sample::sample_complete_state();
     state.sides.two.team[2] = PokemonSlot::Unknown(UnknownSlot {
         species: Some("aggron".to_string()),
@@ -153,11 +153,20 @@ fn sampling_reports_a_species_without_usage_data() {
         revealed: Revealed::default(),
     });
 
-    let errs = state
+    // Aggron has no usage row. One missing row must not fail every world and drop the turn back
+    // to the single-set search: it gets the same declared defaults `complete()` uses.
+    let hypotheses = state
         .sample_hypotheses(4, 1)
-        .expect_err("aggron has no usage row, so it cannot be sampled");
-    assert!(
-        errs.iter().any(|e| e.contains("no usage row")),
-        "the failure must say what is missing: {errs:?}"
-    );
+        .expect("a species without a usage row is filled with declared defaults");
+    assert_eq!(hypotheses.len(), 4);
+    let world = state.determinize(&hypotheses[0]).expect("world 0 determinizes");
+    let aggron = match &world.sides.two.team[2] {
+        PokemonSlot::Known(pokemon) => pokemon,
+        other => panic!("aggron slot should be known, got {other:?}"),
+    };
+    assert_eq!(aggron.evs, None, "declared spread, not a usage set");
+    assert_eq!(aggron.nature, "SERIOUS");
+    world
+        .to_poke_engine_state()
+        .expect("a fallback world still serializes");
 }

@@ -80,6 +80,75 @@ fn request_plus_log_produces_a_playable_state() {
     );
 }
 
+/// Volatile statuses and a Libero typechange must arrive in poke-engine's parsed state.
+///
+/// The contract writes these into the engine's side bitset (side field 8) and into the active
+/// Pokémon's `types`. This test parses the emitted string with the real engine so a wrong name
+/// cannot silently pass: poke-engine panics on a volatile name it does not know.
+#[test]
+fn volatile_statuses_and_typechange_reach_poke_engine() {
+    let log = "|init|battle\n\
+|player|p1|Bot|1|1500\n\
+|player|p2|Rival|1|1500\n\
+|poke|p1|Gliscor, M|\n\
+|poke|p1|Ting-Lu|\n\
+|poke|p1|Slowking-Galar, F|\n\
+|poke|p1|Cinderace, M|\n\
+|poke|p1|Corviknight, M|\n\
+|poke|p1|Tyranitar, M|\n\
+|poke|p2|Cinderace, M|\n\
+|poke|p2|Kyurem|\n\
+|poke|p2|Great Tusk, M|\n\
+|poke|p2|Gholdengo|\n\
+|poke|p2|Dragapult, M|\n\
+|poke|p2|Kingambit, F|\n\
+|teampreview\n\
+|start\n\
+|switch|p1a: Gliscor|Gliscor, M|100/100\n\
+|switch|p2a: Cinderace|Cinderace, M|100/100\n\
+|turn|1\n\
+|-start|p2a: Cinderace|typechange|Fighting|[from] ability: Libero\n\
+|-start|p2a: Cinderace|Substitute\n\
+|-start|p2a: Cinderace|confusion\n\
+|-start|p2a: Cinderace|quarkdrivespa\n";
+    let state = protocol::parse_log(log, "p1");
+    let (complete, _) = state.complete().expect("both sides have species");
+    let poke = complete.to_poke_engine_state().expect("serializes");
+    let parsed = State::deserialize(&poke);
+
+    let theirs = parsed.side_two.get_active_immutable();
+    let types = format!("{:?}", theirs.types);
+    assert!(
+        types.contains("FIGHTING") && types.contains("TYPELESS"),
+        "the active type follows the Libero typechange: {types}"
+    );
+    let serialized = parsed.serialize();
+    for name in ["SUBSTITUTE", "CONFUSION", "QUARKDRIVESPA", "TYPECHANGE"] {
+        assert!(
+            serialized.contains(name),
+            "engine state must carry the {name} volatile bit"
+        );
+    }
+
+    // Every name the contract is allowed to emit must be one poke-engine parses without panicking.
+    let mut everything = complete.clone();
+    everything.sides.two.volatile_statuses = state_contract::POKE_VOLATILES
+        .iter()
+        .map(|name| name.to_string())
+        .collect();
+    let poke = everything
+        .to_poke_engine_state()
+        .expect("all volatile names serialize");
+    let parsed = State::deserialize(&poke);
+    let serialized = parsed.serialize();
+    for name in state_contract::POKE_VOLATILES {
+        assert!(
+            serialized.contains(name),
+            "poke-engine dropped the {name} volatile bit"
+        );
+    }
+}
+
 /// The determinization entry point returns one serializable world per sample, world 0 equals the
 /// single-set fill, and `count = 1` collapses back to exactly one state.
 #[test]

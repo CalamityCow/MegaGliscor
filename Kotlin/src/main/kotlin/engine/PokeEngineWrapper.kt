@@ -4,6 +4,7 @@ import config.Config
 import config.LoggerConfigs
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -330,6 +331,27 @@ object PokeEngineWrapper {
 
         /** Sum of the worlds' `averageScore` for this choice; used only to break count ties. */
         var scoreSum: Double = 0.0
+    }
+
+    /**
+     * First legal choice read from the request itself, used only when the search produced nothing.
+     *
+     * Sending `move 1` unconditionally can be rejected when slot 1 is disabled or out of PP, and a
+     * rejected choice costs the turn. This reads the request's own buttons instead: the first
+     * enabled move with PP left, else the first switchable slot, else `move 1` as a last resort.
+     */
+    fun fallbackMove(requestJson: JsonObject): String {
+        val moves = requestJson["active"]?.jsonArray?.firstOrNull()?.jsonObject?.get("moves")?.jsonArray
+        if (moves != null) {
+            moves.forEachIndexed { index, element ->
+                val move = element.jsonObject
+                val disabled = move["disabled"]?.jsonPrimitive?.booleanOrNull == true
+                val pp = move["pp"]?.jsonPrimitive?.intOrNull ?: 1
+                if (!disabled && pp > 0) return "move ${index + 1}"
+            }
+        }
+        switchableSlots(requestJson).firstOrNull()?.let { return "switch ${it.first + 1}" }
+        return "move 1"
     }
 
     /**

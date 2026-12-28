@@ -79,6 +79,7 @@ fn empty_side(player: &str, name: &str) -> SideState {
         team: Vec::new(),
         conditions: SideConditions::default(),
         volatile_durations: VolatileDurations::default(),
+        volatile_statuses: Vec::new(),
         substitute_health: 0,
         boosts: Boosts::default(),
         wish: Wish::default(),

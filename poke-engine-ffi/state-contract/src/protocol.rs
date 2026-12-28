@@ -6,11 +6,14 @@
 //!
 //! What it models: team preview rosters, switches/drags/replacements, moves, damage, healing,
 //! status, boosts, weather, terrain, Trick Room, side conditions (including Court Change's
-//! swap), Tera type, items, abilities, Substitute, Future Sight, faints and turn count. What it
-//! does not (yet): most volatile statuses, Wish bookkeeping, and per-move PP for the opponent.
+//! swap and end-of-turn countdowns), Tera type, items, abilities, Substitute, Future Sight,
+//! type changes (Libero/Protean), the volatile statuses poke-engine models (confusion, Taunt,
+//! Encore, Leech Seed, Curse, Focus Energy, partial trapping, Perish Song, Protosynthesis /
+//! Quark Drive boosts, charging moves), faints and turn count. What it does not (yet): Wish
+//! bookkeeping and per-move PP for the opponent.
 
 use crate::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Protocol commands that carry no state the contract models.
 ///
@@ -55,6 +58,58 @@ const NOISE: &[&str] = &[
     "-asleep",
     "-not",
     "-center",
+    "-singleturn",
+    "-fieldactivate",
+    "cant",
+    "clearpoke",
+    "gametype",
+    "gen",
+    "html",
+    "rated",
+    "rule",
+    "teamsize",
+    "tier",
+    "deinit",
+    "expire",
+    "raw",
+    "uhtmlchange",
+    "",
+];
+
+/// Two-turn moves that lock their user with `-prepare` until the next turn's `[from] lockedmove`.
+/// Value is the poke-engine volatile name set while the move charges.
+const CHARGE_MOVES: &[(&str, &str)] = &[
+    ("METEORBEAM", "METEORBEAM"),
+    ("SOLARBEAM", "SOLARBEAM"),
+    ("SOLARBLADE", "SOLARBLADE"),
+    ("SKYATTACK", "SKYATTACK"),
+    ("SKULLBASH", "SKULLBASH"),
+    ("RAZORWIND", "RAZORWIND"),
+    ("FLY", "FLY"),
+    ("BOUNCE", "BOUNCE"),
+    ("DIG", "DIG"),
+    ("DIVE", "DIVE"),
+    ("PHANTOMFORCE", "PHANTOMFORCE"),
+    ("SHADOWFORCE", "SHADOWFORCE"),
+    ("FREEZESHOCK", "FREEZESHOCK"),
+    ("ICEBURN", "ICEBURN"),
+    ("GEOMANCY", "GEOMANCY"),
+    ("ELECTROSHOT", "ELECTROSHOT"),
+    ("SKYDROP", "SKYDROP"),
+];
+
+/// Moves whose `-activate` / `-end` lines put the target in the partially trapped state.
+const TRAP_MOVES: &[&str] = &[
+    "MAGMASTORM",
+    "WHIRLPOOL",
+    "FIRESPIN",
+    "SANDTOMB",
+    "INFESTATION",
+    "SNAPTRAP",
+    "BIND",
+    "WRAP",
+    "CLAMP",
+    "THUNDERCAGE",
 ];
 
 /// One team slot during replay. Everything is optional because the protocol reveals it lazily;
@@ -125,6 +180,11 @@ struct SideTrack {
     last: LastUsedMove,
     /// Pending Future Sight used by this side, counted the way poke-engine counts it.
     future_sight: FutureSight,
+    /// Volatile statuses on the active Pokémon, by poke-engine's names.
+    volatiles: BTreeSet<String>,
+    /// Current typing when an ability changed it (Libero/Protean `typechange`); `None` while the
+    /// Pokémon still has its species typing.
+    type_override: Option<String>,
     /// Whether the current switch-in was a Baton Pass (boosts must survive).
     baton_passing: bool,
 }
@@ -145,6 +205,8 @@ impl SideTrack {
             durations: VolatileDurations::default(),
             last: LastUsedMove::default(),
             future_sight: FutureSight::default(),
+            volatiles: BTreeSet::new(),
+            type_override: None,
             baton_passing: false,
         }
     }
@@ -182,6 +244,19 @@ impl SideTrack {
         self.boosts = Boosts::default();
         self.sub = 0;
         self.durations = VolatileDurations::default();
+        self.volatiles.clear();
+        self.type_override = None;
+        // The engine restarts the toxic counter when the side's active Pokémon leaves.
+        self.cond.toxic_count = 0;
+    }
+}
+
+/// Adds or removes one volatile status by its poke-engine name.
+fn set_volatile(side: &mut SideTrack, name: &str, on: bool) {
+    if on {
+        side.volatiles.insert(name.to_string());
+    } else {
+        side.volatiles.remove(name);
     }
 }
 
@@ -232,6 +307,21 @@ impl Tracker {
             "p2" => Some(&mut self.p2),
             _ => None,
         }
+    }
+
+    /// Resolves a protocol target (`p1a: Cinderace`) to its side track and slot index.
+    ///
+    /// Unknown nicknames fall back to the active slot, because a side-level effect on the active
+    /// Pokémon (a volatile, a boost) is still better attached to the active slot than dropped.
+    fn target_side(&mut self, field: &str) -> Option<(&mut SideTrack, usize)> {
+        let (player, nick) = target(field)?;
+        let side = match player {
+            "p1" => &mut self.p1,
+            "p2" => &mut self.p2,
+            _ => return None,
+        };
+        let idx = side.nicks.get(nick).copied().unwrap_or(side.active);
+        Some((side, idx))
     }
 
     /// Consumes one protocol line.
@@ -289,7 +379,7 @@ impl Tracker {
             }
             "turn" => {
                 self.turn = parts.get(2).and_then(|t| t.parse().ok()).unwrap_or(self.turn);
-                self.tick_future_sight();
+                self.tick_turn_counters();
             }
             "-damage" | "-heal" | "-sethp" => self.on_hp(&parts, raw),
             "-status" => self.on_status(&parts, raw),
@@ -303,6 +393,9 @@ impl Tracker {
             "-item" | "-enditem" => self.on_item(&parts),
             "-ability" => self.on_ability(&parts),
             "-start" | "-end" => self.on_volatile(&parts),
+            "-prepare" => self.on_prepare(&parts),
+            "-activate" => self.on_activate(&parts),
+            "-anim" => self.on_anim(&parts),
             _ if NOISE.contains(&parts[1]) => {}
             _ => self.unparsed.push(raw.to_string()),
         }
@@ -384,6 +477,10 @@ fn side_state(side: &SideTrack) -> SideState {
                     item: slot.item.clone(),
                     ability: slot.ability.clone(),
                     tera_type: slot.tera_type.clone(),
+                    types: side.type_override.as_ref().map(|kind| TypePair {
+                        primary: kind.clone(),
+                        secondary: "Typeless".to_string(),
+                    }),
                 },
             })
         })
@@ -396,6 +493,7 @@ fn side_state(side: &SideTrack) -> SideState {
         team,
         conditions: side.cond.clone(),
         volatile_durations: side.durations.clone(),
+        volatile_statuses: side.volatiles.iter().cloned().collect(),
         substitute_health: side.sub,
         boosts: side.boosts.clone(),
         wish: Wish::default(),
@@ -567,6 +665,12 @@ impl Tracker {
                 index: Some(move_index as u8),
             };
         }
+        // A charged two-turn move releases the lock when it actually fires (`[from] lockedmove`).
+        if raw.contains("lockedmove") {
+            if let Some((_, charge)) = CHARGE_MOVES.iter().find(|(move_id, _)| *move_id == id) {
+                side.volatiles.remove(*charge);
+            }
+        }
     }
 
     /// Handles `-damage`, `-heal` and `-sethp`. All three carry a condition string; only the
@@ -583,6 +687,14 @@ impl Tracker {
         let idx = side.nicks.get(nick).copied().unwrap_or(side.active);
         if let Some(slot) = side.slots.get_mut(idx) {
             apply_condition(slot, condition);
+        }
+        // End-of-turn toxic damage: keep the side's toxic counter in step with the engine, which
+        // starts at 0 and grows by one after each toxic tick on the active Pokémon.
+        if parts[1] == "-damage"
+            && parts.get(4) == Some(&"[from] psn")
+            && condition.split_whitespace().any(|t| t == "tox")
+        {
+            side.cond.toxic_count = (side.cond.toxic_count + 1).min(15);
         }
     }
 
@@ -829,11 +941,15 @@ impl Tracker {
         }
     }
 
-    /// Handles `-start`/`-end` for Substitute and Future Sight.
+    /// Handles `-start`/`-end` for the volatile statuses poke-engine models.
     ///
     /// All other volatiles are ignored *without* being marked unparsed: Showdown emits them for
     /// many incidental effects, and treating all of them as state loss would drown the metric.
-    /// Substitute's HP is estimated as a quarter of max HP, the gen-9 value.
+    /// The tracked set is exactly what the engine reads from its side bitset:
+    /// Substitute (HP estimated as a quarter of max HP, the gen-9 value), Future Sight,
+    /// confusion, Taunt, Encore, Yawn, Leech Seed, Curse, Focus Energy, Libero/Protean type
+    /// changes, the Protosynthesis/Quark Drive boosts, Perish Song counters, partial trapping
+    /// and charging two-turn moves.
     ///
     /// Future Sight is sent as `|-start|<user>|move: Future Sight` when it is used, and as
     /// `|-end|<hit target>|move: Future Sight` when the hit resolves at the end of a later turn.
@@ -848,22 +964,6 @@ impl Tracker {
         let id = choice_id(strip_move_prefix(volatile));
         let starting = parts[1] == "-start";
         match id.as_str() {
-            "SUBSTITUTE" => {
-                let Some((player, nick)) = target(target_field) else {
-                    return;
-                };
-                let Some(side) = self.side(player) else {
-                    return;
-                };
-                let idx = side.nicks.get(nick).copied().unwrap_or(side.active);
-                let quarter = side
-                    .slots
-                    .get(idx)
-                    .and_then(|s| s.max_hp)
-                    .map(|m| m / 4)
-                    .unwrap_or(0);
-                side.sub = if starting { quarter } else { 0 };
-            }
             "FUTURESIGHT" => {
                 let Some((player, nick)) = target(target_field) else {
                     return;
@@ -884,22 +984,181 @@ impl Tracker {
                     }
                 }
             }
+            "SUBSTITUTE" => {
+                let Some((side, idx)) = self.target_side(target_field) else {
+                    return;
+                };
+                let quarter = side
+                    .slots
+                    .get(idx)
+                    .and_then(|s| s.max_hp)
+                    .map(|m| m / 4)
+                    .unwrap_or(0);
+                side.sub = if starting { quarter } else { 0 };
+                set_volatile(side, "SUBSTITUTE", starting);
+            }
+            "CONFUSION" | "LEECHSEED" | "CURSE" | "FOCUSENERGY" => {
+                if let Some((side, _)) = self.target_side(target_field) {
+                    set_volatile(side, &id, starting);
+                }
+            }
+            "TAUNT" | "ENCORE" | "YAWN" => {
+                if let Some((side, _)) = self.target_side(target_field) {
+                    set_volatile(side, &id, starting);
+                    // poke-engine counts these up from 0 while the effect is live; the protocol
+                    // gives us the exact start and end lines, so the counter only needs to start
+                    // at the engine's initial value.
+                    match id.as_str() {
+                        "TAUNT" => side.durations.taunt = 0,
+                        "ENCORE" => side.durations.encore = 0,
+                        _ => side.durations.yawn = 0,
+                    }
+                }
+            }
+            "TYPECHANGE" => {
+                if let Some((side, _)) = self.target_side(target_field) {
+                    if starting {
+                        if let Some(kind) = parts.get(4).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                            side.type_override = Some(kind.to_string());
+                            set_volatile(side, "TYPECHANGE", true);
+                        }
+                    } else {
+                        side.type_override = None;
+                        set_volatile(side, "TYPECHANGE", false);
+                    }
+                }
+            }
+            // `-end|X|Protosynthesis` / `-end|X|Quark Drive` removes whichever boost bit is set.
+            "PROTOSYNTHESIS" | "QUARKDRIVE" => {
+                if let Some((side, _)) = self.target_side(target_field) {
+                    side.volatiles.retain(|v| !v.starts_with(&id));
+                }
+            }
+            "PERISH4" | "PERISH3" | "PERISH2" | "PERISH1" => {
+                if starting {
+                    if let Some((side, _)) = self.target_side(target_field) {
+                        side.volatiles.retain(|v| !v.starts_with("PERISH"));
+                        side.volatiles.insert(id.clone());
+                    }
+                }
+            }
+            other if other.starts_with("PROTOSYNTHESIS") || other.starts_with("QUARKDRIVE") => {
+                if starting {
+                    if let Some((side, _)) = self.target_side(target_field) {
+                        side.volatiles.retain(|v| {
+                            !v.starts_with("PROTOSYNTHESIS") && !v.starts_with("QUARKDRIVE")
+                        });
+                        side.volatiles.insert(other.to_string());
+                    }
+                }
+            }
+            other if TRAP_MOVES.contains(&other) => {
+                if let Some((side, _)) = self.target_side(target_field) {
+                    set_volatile(side, "PARTIALLYTRAPPED", starting);
+                }
+            }
             _ => {}
         }
     }
 
-    /// Ticks pending Future Sight down once, as poke-engine does at the end of each turn.
+    /// Handles `|-prepare|`: a two-turn move has started charging, so the user is locked into it
+    /// on the next turn. Only the moves that actually lock the user are mapped; switch moves such
+    /// as Chilly Reception also print `-prepare` but finish in the same turn.
+    fn on_prepare(&mut self, parts: &[&str]) {
+        let (Some(target_field), Some(move_name)) = (parts.get(2), parts.get(3)) else {
+            return;
+        };
+        let id = choice_id(strip_move_prefix(move_name));
+        let Some((_, charge)) = CHARGE_MOVES.iter().find(|(move_id, _)| *move_id == id) else {
+            return;
+        };
+        if let Some((side, _)) = self.target_side(target_field) {
+            side.volatiles.insert((*charge).to_string());
+        }
+    }
+
+    /// Handles `|-activate|`: Showdown repeats an already-active effect here, and reports the
+    /// first tick of a trapping move (`-activate|<trapped>|move: Magma Storm`). Confusion is
+    /// re-applied on each confused turn (`-activate|<target>|confusion`). Other effects
+    /// (Trick, Sticky Web, Court Change, Protect, ...) need no extra state and are ignored.
+    fn on_activate(&mut self, parts: &[&str]) {
+        let (Some(target_field), Some(what)) = (parts.get(2), parts.get(3)) else {
+            return;
+        };
+        let id = choice_id(strip_move_prefix(what));
+        if id == "CONFUSION" {
+            if let Some((side, _)) = self.target_side(target_field) {
+                set_volatile(side, "CONFUSION", true);
+            }
+        } else if TRAP_MOVES.contains(&id.as_str()) {
+            if let Some((side, _)) = self.target_side(target_field) {
+                set_volatile(side, "PARTIALLYTRAPPED", true);
+            }
+        }
+    }
+
+    /// Handles `|-anim|<user>|<move>|<target>`: the move actually played out. For a charging move
+    /// finished on the same turn (Power Herb), this clears the charge volatile `-prepare` set.
+    fn on_anim(&mut self, parts: &[&str]) {
+        let (Some(target_field), Some(move_name)) = (parts.get(2), parts.get(3)) else {
+            return;
+        };
+        let id = choice_id(strip_move_prefix(move_name));
+        let Some((_, charge)) = CHARGE_MOVES.iter().find(|(move_id, _)| *move_id == id) else {
+            return;
+        };
+        if let Some((side, _)) = self.target_side(target_field) {
+            side.volatiles.remove(*charge);
+        }
+    }
+
+    /// Advances every per-turn counter once, on each `|turn|` line.
     ///
-    /// Called on each `|turn|` line, which Showdown emits after end-of-turn effects and before
-    /// the next request, so the stored count equals the engine's at the moment of a request.
-    /// A count that reaches zero clears the user index as well.
-    fn tick_future_sight(&mut self) {
+    /// `|turn|N` arrives after the previous turn's end-of-turn effects, so decrementing here
+    /// keeps the stored values equal to what poke-engine's own end-of-turn step would leave:
+    /// screens and Tailwind, weather, terrain, Trick Room and Future Sight. Counts that hit zero
+    /// turn the effect off, matching the engine's `NONE;0` / `false;0` end states.
+    fn tick_turn_counters(&mut self) {
         for side in [&mut self.p1, &mut self.p2] {
+            for field in [
+                &mut side.cond.reflect,
+                &mut side.cond.light_screen,
+                &mut side.cond.aurora_veil,
+                &mut side.cond.tailwind,
+                &mut side.cond.safeguard,
+                &mut side.cond.mist,
+                &mut side.cond.lucky_chant,
+                &mut side.cond.crafty_shield,
+                &mut side.cond.quick_guard,
+                &mut side.cond.wide_guard,
+            ] {
+                if *field > 0 {
+                    *field -= 1;
+                }
+            }
             if side.future_sight.turns > 0 {
                 side.future_sight.turns -= 1;
                 if side.future_sight.turns == 0 {
                     side.future_sight.user_index = 0;
                 }
+            }
+        }
+        if self.weather.turns > 0 {
+            self.weather.turns -= 1;
+            if self.weather.turns == 0 {
+                self.weather.kind = WeatherKind::None;
+            }
+        }
+        if self.terrain.turns > 0 {
+            self.terrain.turns -= 1;
+            if self.terrain.turns == 0 {
+                self.terrain.kind = TerrainKind::None;
+            }
+        }
+        if self.trick_room.active && self.trick_room.turns > 0 {
+            self.trick_room.turns -= 1;
+            if self.trick_room.turns == 0 {
+                self.trick_room.active = false;
             }
         }
     }

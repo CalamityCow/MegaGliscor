@@ -354,8 +354,9 @@ class BattleHandler(
                 if (bestChoice != null) {
                     sendChoice(bestChoice)
                 } else {
-                    LoggerConfigs.battleLogger.w { "Engine failed to find best move, defaulting to move 1" }
-                    sendChoice("move 1")
+                    val fallback = PokeEngineWrapper.fallbackMove(request)
+                    LoggerConfigs.battleLogger.w { "Engine failed to find best move, using request fallback: $fallback" }
+                    sendChoice(fallback)
                 }
             }
 

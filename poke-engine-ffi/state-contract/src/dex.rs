@@ -224,15 +224,18 @@ pub fn build_pokemon(species: &str, known: &Revealed, level: u8, assumed: &Assum
         .or_else(|| assumed.ability.clone())
         .unwrap_or_else(|| entry.ability.to_string());
 
-    // `types`/`base_types` deliberately stay the species typing: poke-engine reads `types` as the
-    // pre-Tera typing (its `stab_modifier` keeps STAB on it, `get_defending_types` swaps in
-    // `tera_type`), so only the two Tera fields below come from observed/assumed facts.
+    // `base_types` stays the species typing. `types` is the current typing: the species typing,
+    // unless a Libero/Protean `typechange` was observed (recorded in `Revealed::types`). Tera
+    // typing is still carried by the two Tera fields below, which poke-engine reads instead of
+    // `types` for defense while keeping `types` for STAB.
+    let base_types = type_pair(&entry);
+    let current_types = known.types.clone().unwrap_or_else(|| base_types.clone());
     Some(Pokemon {
         species: entry.species.to_string(),
         nickname: None,
         level,
-        types: type_pair(&entry),
-        base_types: type_pair(&entry),
+        types: current_types,
+        base_types,
         hp,
         max_hp,
         ability: ability_id.clone(),

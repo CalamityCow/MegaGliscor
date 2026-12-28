@@ -108,8 +108,30 @@ pub fn apply_request(state: &mut BattleStateV1, request_json: &str) -> Result<()
         None
     };
 
+    // The request never carries the current typing after a Libero/Protean `typechange`, so the
+    // protocol-tracked typing of the same species is carried over onto the request-built slot.
+    let current_types: Vec<(String, TypePair)> = state
+        .our_side()
+        .team
+        .iter()
+        .filter_map(|slot| match slot {
+            PokemonSlot::Unknown(u) => u
+                .species
+                .clone()
+                .zip(u.revealed.types.clone()),
+            _ => None,
+        })
+        .collect();
+
     let target = state.our_side_mut();
     target.team = team;
+    for slot in target.team.iter_mut() {
+        if let PokemonSlot::Known(p) = slot {
+            if let Some((_, types)) = current_types.iter().find(|(species, _)| *species == p.species) {
+                p.types = types.clone();
+            }
+        }
+    }
     target.active_index = active_index.min(5);
     target.boosts = boosts;
     target.force_switch = force_switch;
@@ -186,6 +208,7 @@ fn build_slot(mon: &Value, active_entry: Option<&Value>) -> PokemonSlot {
         item: item.clone(),
         ability: ability.clone(),
         tera_type: is_terastallized.clone(),
+        types: None,
     };
 
     if species.is_empty() {

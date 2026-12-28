@@ -23,6 +23,7 @@ venv/
 # Logs
 
 *.log
+logs/
 
 # Project data (don’t commit runtime stuff)
 

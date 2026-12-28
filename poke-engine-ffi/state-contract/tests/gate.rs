@@ -262,14 +262,16 @@ fn gate_c_court_change_swaps_side_conditions() {
     );
 
     // After our Court Change the hazards are on the opponent (side two) and the Reflect is ours.
+    // `|turn|2` then ticks the screen down once, as the engine's end-of-turn step does.
     assert_eq!(state.our_side().conditions.stealth_rock, 0);
     assert_eq!(state.our_side().conditions.spikes, 0);
-    assert_eq!(state.our_side().conditions.reflect, 5);
+    assert_eq!(state.our_side().conditions.reflect, 4);
     assert_eq!(state.their_side().conditions.stealth_rock, 1);
     assert_eq!(state.their_side().conditions.spikes, 2);
     assert_eq!(state.their_side().conditions.reflect, 0);
 
-    // A second Court Change swaps everything straight back.
+    // A second Court Change (after `|turn|3` ticked the Reflect to 3) swaps everything straight
+    // back.
     let log2 = format!("{log}|turn|3\n|-swapsideconditions\n");
     let state = protocol::parse_log(&log2, "p2");
     assert_eq!(state.our_side().conditions.stealth_rock, 1);
@@ -277,7 +279,7 @@ fn gate_c_court_change_swaps_side_conditions() {
     assert_eq!(state.our_side().conditions.reflect, 0);
     assert_eq!(state.their_side().conditions.stealth_rock, 0);
     assert_eq!(state.their_side().conditions.spikes, 0);
-    assert_eq!(state.their_side().conditions.reflect, 5);
+    assert_eq!(state.their_side().conditions.reflect, 3);
 }
 
 /// Gate C — Future Sight must be tracked the way poke-engine counts it.
@@ -499,6 +501,153 @@ fn gate_a_poke_string_has_the_documented_shape() {
     assert!(poke.ends_with("false"), "team_preview flag terminates the string");
 }
 
+/// Gate C — volatile statuses, type changes and per-turn counters must reach the engine.
+///
+/// The engine models confusion, Substitute, Taunt, Protosynthesis/Quark Drive boosts, partial
+/// trapping, Perish Song and Libero/Protean type changes through its side bitset. A saved log
+/// showed all of these happening while the tracker wrote an empty bitset, so the search played
+/// on without them. Weather, terrain, screens and Tailwind also carry a remaining-turn count
+/// the engine decrements at end of turn; the tracker must tick the same way.
+#[test]
+fn gate_c_volatiles_typechange_and_counters_reach_the_engine() {
+    let intro = "|init|battle\n\
+|player|p1|Rival|1|1500\n\
+|player|p2|Bot|1|1500\n\
+|poke|p1|Great Tusk, M|\n\
+|poke|p1|Gholdengo|\n\
+|poke|p1|Dragapult, M|\n\
+|poke|p1|Kingambit, F|\n\
+|poke|p1|Clodsire, M|\n\
+|poke|p1|Enamorus, F|\n\
+|poke|p2|Kyurem|\n\
+|poke|p2|Cinderace, M|\n\
+|poke|p2|Great Tusk, M|\n\
+|poke|p2|Slowking-Galar, F|\n\
+|poke|p2|Corviknight, M|\n\
+|poke|p2|Ting-Lu|\n\
+|teampreview\n\
+|start\n\
+|switch|p1a: Tusk|Great Tusk, M|100/100\n\
+|switch|p2a: Kyurem|Kyurem|404/404\n\
+|turn|1\n";
+
+    // Substitute sets both the health and the engine's SUBSTITUTE bit.
+    let sub = format!(
+        "{intro}|move|p2a: Kyurem|Substitute|p2a: Kyurem\n\
+|-start|p2a: Kyurem|Substitute\n\
+|-damage|p2a: Kyurem|303/404\n"
+    );
+    let state = protocol::parse_log(&sub, "p2");
+    assert!(
+        state.our_side().volatile_statuses.iter().any(|v| v == "SUBSTITUTE"),
+        "Substitute must be in the bitset: {:?}",
+        state.our_side().volatile_statuses
+    );
+    assert!(state.our_side().substitute_health > 0);
+    let (complete, _) = state.complete().expect("complete fills both sides");
+    let poke = complete.to_poke_engine_state().expect("serializes");
+    let ours: Vec<&str> = poke.split('/').next().unwrap().split('=').collect();
+    assert_eq!(ours[8], "SUBSTITUTE:", "side field 8 is the volatile bitset");
+
+    // `-end` removes the bit and the health.
+    let broken = format!("{sub}|-end|p2a: Kyurem|Substitute\n");
+    let state = protocol::parse_log(&broken, "p2");
+    assert!(state.our_side().volatile_statuses.is_empty());
+    assert_eq!(state.our_side().substitute_health, 0);
+
+    // Libero typechange updates the current typing and marks TYPECHANGE; switching out resets
+    // both. Confusion, Taunt, Quark Drive, Perish and partial trapping set their own bits.
+    let typechange_log = "|init|battle\n\
+|player|p1|Rival|1|1500\n\
+|player|p2|Bot|1|1500\n\
+|poke|p1|Great Tusk, M|\n\
+|poke|p1|Gholdengo|\n\
+|poke|p1|Dragapult, M|\n\
+|poke|p1|Kingambit, F|\n\
+|poke|p1|Clodsire, M|\n\
+|poke|p1|Enamorus, F|\n\
+|poke|p2|Cinderace, M|\n\
+|poke|p2|Kyurem|\n\
+|poke|p2|Great Tusk, M|\n\
+|poke|p2|Slowking-Galar, F|\n\
+|poke|p2|Corviknight, M|\n\
+|poke|p2|Ting-Lu|\n\
+|teampreview\n\
+|start\n\
+|switch|p1a: Tusk|Great Tusk, M|100/100\n\
+|switch|p2a: Cinderace|Cinderace, M|100/100\n\
+|turn|1\n\
+|move|p2a: Cinderace|High Jump Kick|p1a: Tusk\n\
+|-start|p2a: Cinderace|typechange|Fighting|[from] ability: Libero\n\
+|-start|p2a: Cinderace|Substitute\n\
+|-start|p2a: Cinderace|confusion\n\
+|-start|p2a: Cinderace|move: Taunt\n\
+|-start|p2a: Cinderace|quarkdrivespa\n\
+|-start|p2a: Cinderace|perish3\n\
+|-activate|p1a: Tusk|move: Magma Storm|[of] p2a: Cinderace\n";
+    let state = protocol::parse_log(typechange_log, "p2");
+    let vol = &state.our_side().volatile_statuses;
+    for name in ["TYPECHANGE", "CONFUSION", "TAUNT", "QUARKDRIVESPA", "PERISH3"] {
+        assert!(vol.iter().any(|v| v == name), "missing {name} in {vol:?}");
+    }
+    assert!(
+        state.their_side().volatile_statuses.iter().any(|v| v == "PARTIALLYTRAPPED"),
+        "the Magma Storm target is partially trapped: {:?}",
+        state.their_side().volatile_statuses
+    );
+    let (complete, _) = state.complete().expect("complete fills both sides");
+    let mon = our_known(&complete, 0);
+    assert_eq!(
+        (mon.types.primary.as_str(), mon.types.secondary.as_str()),
+        ("Fighting", "Typeless"),
+        "current typing follows the typechange line"
+    );
+    assert_eq!(
+        (mon.base_types.primary.as_str(), mon.base_types.secondary.as_str()),
+        ("Fire", "Typeless"),
+        "base typing is kept for the switch-out reset"
+    );
+    let poke = complete.to_poke_engine_state().expect("serializes");
+    assert!(poke.contains("FIGHTING,TYPELESS,FIRE,TYPELESS"));
+
+    // Switching out clears the active-only bits and the changed typing.
+    let switched = format!("{typechange_log}|switch|p2a: Kyurem|Kyurem|404/404\n");
+    let state = protocol::parse_log(&switched, "p2");
+    assert!(state.our_side().volatile_statuses.is_empty());
+    assert!(state.our_side().team[0].revealed_types().is_none());
+
+    // A request overlay must keep the protocol-tracked typing on our rebuilt slot.
+    let request = r#"{"active":[{"moves":[{"move":"Pyro Ball","id":"pyroball","pp":8,"maxpp":8,"disabled":false}],"canTerastallize":"Flying"}],"side":{"id":"p2","name":"Bot","pokemon":[{"ident":"p2: Cinderace","details":"Cinderace, M","condition":"359/359","active":true,"moves":["pyroball"],"item":"heavydutyboots","ability":"blaze","teraType":"Flying","terastallized":""}]}}"#;
+    let mut state = protocol::parse_log(typechange_log, "p2");
+    state_contract::request::apply_request(&mut state, request).expect("request applies");
+    let cinderace = our_known(&state, 0);
+    assert_eq!(cinderace.types.primary, "Fighting");
+    assert!(state.our_side().volatile_statuses.iter().any(|v| v == "TYPECHANGE"));
+
+    // Weather, terrain, Tailwind and screens tick down once per `|turn|` line, matching the
+    // engine's end-of-turn decrement, and turn off when they reach zero.
+    let fields = format!(
+        "{intro}|-weather|RainDance\n\
+|-fieldstart|move: Grassy Terrain\n\
+|-sidestart|p2: Bot|move: Tailwind\n\
+|-sidestart|p2: Bot|move: Reflect\n\
+|turn|2\n"
+    );
+    let state = protocol::parse_log(&fields, "p2");
+    assert_eq!(state.field.weather.kind, WeatherKind::Rain);
+    assert_eq!(state.field.weather.turns, 4);
+    assert_eq!(state.field.terrain.turns, 4);
+    assert_eq!(state.our_side().conditions.tailwind, 3);
+    assert_eq!(state.our_side().conditions.reflect, 4);
+    let expired = format!("{fields}|turn|3\n|turn|4\n|turn|5\n|turn|6\n|turn|7\n");
+    let state = protocol::parse_log(&expired, "p2");
+    assert_eq!(state.field.weather.kind, WeatherKind::None);
+    assert_eq!(state.field.weather.turns, 0);
+    assert_eq!(state.field.terrain.turns, 0);
+    assert_eq!(state.our_side().conditions.tailwind, 0);
+    assert_eq!(state.our_side().conditions.reflect, 0);
+}
+
 /// Uniform read access to a slot, whether it has been completed or is still unknown.
 ///
 /// The gate needs to assert on facts (species, HP%, revealed moves) that live in different
@@ -510,6 +659,8 @@ trait SlotExt {
     fn hp_percent(&self) -> Option<u8>;
     /// Move ids in slot order (all four for known slots, observed ones for unknown slots).
     fn revealed_moves(&self) -> Vec<String>;
+    /// Current typing recorded on an unknown slot, if a typechange was observed.
+    fn revealed_types(&self) -> Option<state_contract::TypePair>;
 }
 
 impl SlotExt for PokemonSlot {
@@ -531,6 +682,13 @@ impl SlotExt for PokemonSlot {
         match self {
             PokemonSlot::Known(p) => p.moves.iter().map(|m| m.id.clone()).collect(),
             PokemonSlot::Unknown(u) => u.revealed.moves.clone(),
+        }
+    }
+
+    fn revealed_types(&self) -> Option<state_contract::TypePair> {
+        match self {
+            PokemonSlot::Known(_) => None,
+            PokemonSlot::Unknown(u) => u.revealed.types.clone(),
         }
     }
 }
