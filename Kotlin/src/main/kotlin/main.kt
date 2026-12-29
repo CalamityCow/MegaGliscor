@@ -104,8 +104,14 @@ fun main(): Unit =
         // Unset → ladder: search the format, and search again after every battle.
         val opponent = Config.opponent
         if (opponent != null) {
-            LoggerConfigs.generalLogger.i { "Challenging $opponent in ${Config.battleFormat}" }
-            sendChallenge(opponent, Config.battleFormat)
+            if (System.getProperty("mgselfplay") != null) {
+                // Self-play: Foul Play sends the challenge and LobbyHandler accepts it. Do not
+                // challenge back: two crossed challenges can stall the battle start.
+                LoggerConfigs.generalLogger.i { "Waiting for challenge from $opponent in ${Config.battleFormat}" }
+            } else {
+                LoggerConfigs.generalLogger.i { "Challenging $opponent in ${Config.battleFormat}" }
+                sendChallenge(opponent, Config.battleFormat)
+            }
         } else {
             Ladder(Config.battleFormat, battleManager, this).start()
         }

@@ -162,27 +162,9 @@ run_lane() {
     fi
     echo "Lane $lane: $bot_user vs $fp_user, $remaining battle(s) left (attempt $attempt)"
 
-    (cd "$SP/foul-play" && exec env PYTHONUNBUFFERED=1 "$SP/.venv/bin/python" run.py \
-      --websocket-uri "$ADDR" \
-      --ps-username "$fp_user" \
-      --bot-mode challenge_user \
-      --user-to-challenge "$bot_user" \
-      --pokemon-format gen9ou \
-      --team-name "$FP_TEAM" \
-      --search-time-ms "$FP_SEARCH_MS" \
-      --log-level INFO \
-      --run-count "$remaining" >> "$fp_log" 2>&1) &
-    fp_pid=$!
-
-    # Wait for Foul Play to log in before the bot challenges it. A challenge sent before
-    # the opponent account exists fails with "user was not found", and the bot does not retry.
-    for _ in $(seq 1 40); do
-      grep -aq "Successfully logged in" "$fp_log" 2>/dev/null && break
-      kill -0 "$fp_pid" 2>/dev/null || break
-      sleep 0.5
-    done
-    sleep 2
-
+    # Start the bot first. With mgselfplay set it does not challenge: it waits for Foul Play
+    # and accepts its challenge (LobbyHandler). One challenge direction only, so the two
+    # sides cannot deadlock by challenging each other at the same time.
     (cd "$ROOT/Kotlin" && exec env \
       JAVA_OPTS="-D$SELFPLAY_TAG" \
       PS_USERNAME="$bot_user" \
@@ -196,6 +178,27 @@ run_lane() {
       BATTLE_LOG_DIR="$BATTLE_LOG_DIR" \
       ./build/install/Kotlin/bin/Kotlin >> "$bot_log" 2>&1) &
     bot_pid=$!
+
+    # Wait for the bot to log in before Foul Play challenges it. A challenge sent before the
+    # account exists fails with "user was not found".
+    for _ in $(seq 1 40); do
+      grep -aq "Successfully logged in" "$bot_log" 2>/dev/null && break
+      kill -0 "$bot_pid" 2>/dev/null || break
+      sleep 0.5
+    done
+    sleep 2
+
+    (cd "$SP/foul-play" && exec env PYTHONUNBUFFERED=1 "$SP/.venv/bin/python" run.py \
+      --websocket-uri "$ADDR" \
+      --ps-username "$fp_user" \
+      --bot-mode challenge_user \
+      --user-to-challenge "$bot_user" \
+      --pokemon-format gen9ou \
+      --team-name "$FP_TEAM" \
+      --search-time-ms "$FP_SEARCH_MS" \
+      --log-level INFO \
+      --run-count "$remaining" >> "$fp_log" 2>&1) &
+    fp_pid=$!
 
     last_change="$(now)"
     last_mtime="$(file_mtime "$fp_log")"
