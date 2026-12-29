@@ -174,6 +174,15 @@ run_lane() {
       --run-count "$remaining" >> "$fp_log" 2>&1) &
     fp_pid=$!
 
+    # Wait for Foul Play to log in before the bot challenges it. A challenge sent before
+    # the opponent account exists fails with "user was not found", and the bot does not retry.
+    for _ in $(seq 1 40); do
+      grep -aq "Successfully logged in" "$fp_log" 2>/dev/null && break
+      kill -0 "$fp_pid" 2>/dev/null || break
+      sleep 0.5
+    done
+    sleep 2
+
     (cd "$ROOT/Kotlin" && exec env \
       JAVA_OPTS="-D$SELFPLAY_TAG" \
       PS_USERNAME="$bot_user" \

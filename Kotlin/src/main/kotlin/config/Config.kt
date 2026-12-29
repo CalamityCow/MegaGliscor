@@ -13,12 +13,18 @@ import java.io.File
 object Config {
     /**
      * Loader for `env/dev.env`. The directory is resolved from the repository root so the bot
-     * works from any checkout location or OS; process env wins over file values.
+     * works from any checkout location or OS; process env wins over file values. The file is
+     * optional: a fresh clone without `env/` (for example on Kaggle) uses process env only.
      */
-    private val env =
-        dotenv {
-            directory = File(RepoPaths.root, "env").path
-            filename = "dev.env"
+    private val env: EnvSource =
+        run {
+            val dir = File(RepoPaths.root, "env")
+            if (File(dir, "dev.env").isFile) {
+                val dot = dotenv { directory = dir.path; filename = "dev.env" }
+                EnvSource { key -> dot[key] }
+            } else {
+                EnvSource { _ -> null }
+            }
         }
 
     /** Showdown username (`PS_USERNAME`); passed to [BotPlayer.user]. Process env wins. */
@@ -119,4 +125,11 @@ object Config {
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?: File(RepoPaths.root, "logs").path
+}
+
+/** Key-value source for one optional env file. Returns null when the file is absent. */
+private class EnvSource(
+    private val getter: (String) -> String?,
+) {
+    operator fun get(key: String): String? = getter(key)
 }
