@@ -608,7 +608,7 @@ pub static USAGE: &[UsageSet] = &[
         abilities: &[("PRESSURE", 1.0)],
         spreads: &[("CALM", [252, 0, 140, 4, 100, 0], 0.1193), ("CALM", [252, 0, 0, 4, 252, 0], 0.077), ("RELAXED", [248, 0, 252, 0, 8, 0], 0.0643), ("CAREFUL", [252, 0, 0, 0, 252, 0], 0.0571)],
         moves: &[("RECOVER", 0.1975), ("STOREDPOWER", 0.1204), ("COSMICPOWER", 0.1152), ("TELEPORT", 0.0574), ("NIGHTSHADE", 0.0507), ("KNOCKOFF", 0.0423), ("METEORBEAM", 0.0419), ("THUNDERWAVE", 0.0402)],
-        tera_types: &[("Steel", 0.4343), ("Poison", 0.1409), ("Fairy", 0.1014)],
+        tera_types: &[("Steel", 0.43430), ("Poison", 0.1409), ("Fairy", 0.1014)],
     },
     UsageSet {
         species: "deoxysspeed",

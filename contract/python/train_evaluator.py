@@ -4,15 +4,22 @@ Step 4 + 5 of the neural-net plan:
 
 1. Load `data/decisions.jsonl`, keep the decision points that sit in a battle (move and
    force-switch requests; team preview is skipped).
-2. Encode each state with `feature_encoder.encode_row`.
-3. Get the hand-written score for each state from the Rust `eval_state` tool (poke-engine's
-   `evaluate`), and a simple HP-difference baseline.
-4. Train the evaluator net with 5-fold cross-validation grouped by battle, so rows from one
+2. Encode each state with `feature_encoder.encode_row`, and also encode a mirrored copy
+   (sides swapped, label 1 - outcome). This doubles the data and balances wins and losses
+   to 50/50, so no class weights are needed.
+3. Train with label smoothing (0.1), dropout (0.4) and early stopping on a held-out slice
+   of training battles. Without early stopping the net memorizes the training battles
+   within one epoch and its probabilities become badly overconfident.
+4. Get the hand-written score for each state from the Rust `eval_state` tool (poke-engine's
+   `evaluate`), and a simple HP-difference baseline. Mirrored rows reuse the negated score
+   (the hand-written score is taken as antisymmetric; HP difference negates exactly).
+5. Train the evaluator net with 5-fold cross-validation grouped by battle, so rows from one
    battle never appear in both training and test. Report AUC, log-loss and accuracy for the
    neural score, the hand-written score, HP difference, and a constant 0.5.
-5. Pick the neural variant with the better mean CV score (higher AUC, then lower log-loss).
-   Train it on all rows and save it to `models/evaluator.pt`, but only when it beats the
-   existing checkpoint's CV score; otherwise keep the existing file.
+6. Pick the neural variant with the lower mean CV log-loss. Train it on all rows and save it
+   to `models/evaluator.pt`, but only when it beats the existing checkpoint's CV score under
+   the same protocol (or, for an older checkpoint without a CV protocol, when it beats
+   always-0.5); otherwise keep the existing file.
 
 Run:
     .venv/bin/python contract/python/train_evaluator.py
@@ -21,6 +28,7 @@ Run:
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import subprocess
 import sys
@@ -44,6 +52,7 @@ ENGINE_BIN_CANDIDATES = (
 
 FOLDS = 5
 SEED = 0
+CV_PROTOCOL = "mirrored-v1"
 
 
 def find_engine_bin(explicit: Optional[str]) -> Path:
@@ -96,9 +105,27 @@ def hp_difference(state: Dict[str, Any]) -> float:
     return ours - theirs
 
 
+def mirror_state(state: Dict[str, Any]) -> Dict[str, Any]:
+    """Returns a copy of the state with `sides.one` and `sides.two` swapped."""
+    mirrored = copy.deepcopy(state)
+    sides = mirrored.get("sides")
+    if isinstance(sides, dict):
+        sides["one"], sides["two"] = sides.get("two"), sides.get("one")
+    return mirrored
+
+
 def load_dataset(
     data_path: Path, binary: Path
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, Dict[str, Any]]:
+) -> Tuple[
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    Tuple[np.ndarray, np.ndarray],
+    Dict[str, Any],
+]:
     rows: List[Dict[str, Any]] = []
     with data_path.open(encoding="utf-8") as handle:
         for line in handle:
@@ -120,13 +147,23 @@ def load_dataset(
     y = np.array([float(row["outcome"]) for row in rows], dtype=np.float32)
     hp = np.array([hp_difference(row["state"]) for row in rows], dtype=np.float32)
     battles = np.array([str(row["battle"]) for row in rows])
+
+    # Mirror every row: swap the two sides and flip the label (win -> loss, loss -> win).
+    # This doubles the data and balances wins and losses 50/50, so the net learns
+    # "which side is ahead" instead of "our side usually loses".
+    mirror_vectors = [
+        fe.encode_row({"state": mirror_state(row["state"])}) for row in rows
+    ]
+    numeric_m = np.array([v[: fe.NUMERIC_DIM] for v in mirror_vectors], dtype=np.float32)
+    ids_m = np.array([[int(x) for x in v[fe.NUMERIC_DIM :]] for v in mirror_vectors], dtype=np.int64)
+
     info = {
         "rows": len(rows),
         "battles": len(set(battles.tolist())),
         "wins": int(np.sum(y > 0.5)),
         "losses": int(np.sum(y <= 0.5)),
     }
-    return numeric, ids, y, scores, hp, battles, info
+    return numeric, ids, y, scores, hp, battles, (numeric_m, ids_m), info
 
 
 def make_folds(battles: np.ndarray, y: np.ndarray, folds: int = FOLDS) -> List[List[str]]:
@@ -149,48 +186,110 @@ def fit_model(
     numeric: np.ndarray,
     ids: np.ndarray,
     y: np.ndarray,
+    battles: np.ndarray,
     use_ids: bool,
     seed: int,
-    epochs: int = 120,
-    batch_size: int = 64,
-    lr: float = 1e-3,
+    dropout: float = 0.4,
+    lr: float = 5e-4,
     weight_decay: float = 1e-2,
+    batch_size: int = 64,
+    max_steps: int = 2400,
+    eval_every: int = 100,
+    patience_steps: int = 300,
+    label_smoothing: float = 0.1,
+    val_fraction: float = 0.1,
 ) -> Tuple[EvaluatorNet, np.ndarray, np.ndarray]:
-    """Trains one net on (numeric, ids, y) and returns (model, mean, std)."""
+    """Trains one net on (numeric, ids, y, battles) and returns (model, mean, std).
+
+    A slice of whole battles is held out for early stopping: every `eval_every` steps the
+    validation log-loss is checked and the best weights are kept; training stops after
+    `patience_steps` with no better validation score. Labels are smoothed toward 0.5 to
+    stop the net from becoming overconfident.
+    """
     torch.manual_seed(seed)
     np.random.seed(seed)
-    mean = numeric.mean(axis=0).astype(np.float32)
-    std = numeric.std(axis=0).astype(np.float32)
+    rng = np.random.RandomState(seed)
+
+    unique_battles = np.array(sorted(set(battles.tolist())))
+    val_battles = unique_battles[rng.rand(len(unique_battles)) < val_fraction]
+    val_mask = np.isin(battles, val_battles)
+    train_mask = ~val_mask
+    has_val = bool(val_mask.any() and train_mask.any())
+    if not has_val:
+        train_mask = np.ones(len(y), dtype=bool)
+        val_mask = np.zeros(len(y), dtype=bool)
+        max_steps = min(max_steps, 400)
+
+    mean = numeric[train_mask].mean(axis=0).astype(np.float32)
+    std = numeric[train_mask].std(axis=0).astype(np.float32)
     std = np.where(std < 1e-3, 1.0, std).astype(np.float32)
     x = torch.tensor((numeric - mean) / std, dtype=torch.float32)
     id_t = torch.tensor(ids, dtype=torch.long)
     y_t = torch.tensor(y, dtype=torch.float32)
+    train_index = torch.tensor(np.flatnonzero(train_mask), dtype=torch.long)
+    val_index = torch.tensor(np.flatnonzero(val_mask), dtype=torch.long)
 
     config = dict(DEFAULT_CONFIG)
     config["use_ids"] = use_ids
+    config["dropout"] = dropout
     model = EvaluatorNet(
         numeric_dim=config["numeric_dim"],
         categorical_dim=config["categorical_dim"],
         hash_buckets=config["hash_buckets"],
         embed_dim=config["embed_dim"],
         hidden=config["hidden"],
-        dropout=config["dropout"],
+        dropout=dropout,
         use_ids=use_ids,
     )
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
     loss_fn = nn.BCEWithLogitsLoss()
-    count = len(y_t)
+    best_val = float("inf")
+    best_step = 0
+    best_state: Optional[Dict[str, torch.Tensor]] = None
+    step = 0
     model.train()
-    for _ in range(epochs):
-        permutation = torch.randperm(count)
-        for start in range(0, count, batch_size):
-            batch = permutation[start : start + batch_size]
+    while step < max_steps:
+        order = train_index[torch.randperm(len(train_index))]
+        for start in range(0, len(order), batch_size):
+            batch = order[start : start + batch_size]
+            if len(batch) == 0:
+                continue
             optimizer.zero_grad()
             logits = model(x[batch], id_t[batch] if use_ids else None)
-            loss = loss_fn(logits, y_t[batch])
+            targets = y_t[batch] * (1.0 - label_smoothing) + 0.5 * label_smoothing
+            loss = loss_fn(logits, targets)
             loss.backward()
             optimizer.step()
+            step += 1
+            if step % eval_every == 0:
+                if has_val:
+                    model.eval()
+                    with torch.no_grad():
+                        val_logits = model(x[val_index], id_t[val_index] if use_ids else None)
+                    val_p = torch.sigmoid(val_logits).numpy()
+                    val_ll = log_loss(y[val_mask], val_p)
+                    if val_ll < best_val:
+                        best_val = val_ll
+                        best_step = step
+                        best_state = {
+                            key: value.detach().clone() for key, value in model.state_dict().items()
+                        }
+                    model.train()
+                else:
+                    best_step = step
+                if step - best_step >= patience_steps:
+                    break
+            if step >= max_steps:
+                break
+        if step - best_step >= patience_steps:
+            break
+    if best_state is not None:
+        model.load_state_dict(best_state)
     model.eval()
+    print(
+        "  %s fit (seed %d): stopped at step %d, best step %d (val logloss %.3f)"
+        % ("neural+ids" if use_ids else "neural-numeric", seed, step, best_step, best_val)
+    )
     return model, mean, std
 
 
@@ -253,8 +352,26 @@ def main() -> int:
     parser.add_argument("--bin", default=None, help="path to the eval_state binary")
     args = parser.parse_args()
 
-    numeric, ids, y, engine, hp, battles, info = load_dataset(Path(args.data), find_engine_bin(args.bin))
-    print("dataset: %(rows)d decision rows from %(battles)d battles (%(wins)d win rows, %(losses)d loss rows)" % info)
+    numeric, ids, y, engine, hp, battles, (numeric_m, ids_m), info = load_dataset(
+        Path(args.data), find_engine_bin(args.bin)
+    )
+    print(
+        "dataset: %(rows)d decision rows from %(battles)d battles (%(wins)d win rows, %(losses)d loss rows)" % info
+    )
+    # Training and test sets use original rows plus their mirrors (label 1 - outcome).
+    # A mirrored row keeps its battle id, so a battle never splits across train/test.
+    # Mirrored baseline scores: HP difference negates exactly; the hand-written score is
+    # taken as antisymmetric (score of side one -> minus score when sides swap).
+    numeric_aug = np.concatenate([numeric, numeric_m])
+    ids_aug = np.concatenate([ids, ids_m])
+    y_aug = np.concatenate([y, 1.0 - y])
+    battles_aug = np.concatenate([battles, battles])
+    engine_aug = np.concatenate([engine, -engine])
+    hp_aug = np.concatenate([hp, -hp])
+    print(
+        "mirrored dataset: %d rows (%d win rows, %d loss rows)"
+        % (len(y_aug), int(np.sum(y_aug > 0.5)), int(np.sum(y_aug <= 0.5)))
+    )
 
     folds = make_folds(battles, y)
     per_method: Dict[str, List[Tuple[float, float, float]]] = {}
@@ -262,31 +379,36 @@ def main() -> int:
     print("5-fold cross-validation by battle (rows from one battle never split across train/test)")
     print("%-18s %-24s %6s %8s %8s %6s" % ("method", "fold/test battles", "rows", "auc", "logloss", "acc"))
     for fold_index, test_battles in enumerate(folds):
-        test_mask = np.isin(battles, test_battles)
+        test_mask = np.isin(battles_aug, test_battles)
         train_mask = ~test_mask
         if not test_mask.any() or not train_mask.any():
             continue
-        y_test = y[test_mask]
-        y_train = y[train_mask]
+        y_test = y_aug[test_mask]
+        y_train = y_aug[train_mask]
 
         results: Dict[str, Tuple[float, float, float]] = {}
         for name, use_ids in (("neural+ids", True), ("neural-numeric", False)):
             model, mean, std = fit_model(
-                numeric[train_mask], ids[train_mask], y_train, use_ids=use_ids, seed=SEED + fold_index
+                numeric_aug[train_mask],
+                ids_aug[train_mask],
+                y_train,
+                battles_aug[train_mask],
+                use_ids=use_ids,
+                seed=SEED + fold_index,
             )
-            probs = predict_probs(model, mean, std, numeric[test_mask], ids[test_mask])
+            probs = predict_probs(model, mean, std, numeric_aug[test_mask], ids_aug[test_mask])
             results[name] = (auc(y_test, probs), log_loss(y_test, probs), accuracy(y_test, probs))
 
-        engine_prob = calibrate_1d(engine[train_mask], y_train)(engine[test_mask])
+        engine_prob = calibrate_1d(engine_aug[train_mask], y_train)(engine_aug[test_mask])
         results["hand-written"] = (
-            auc(y_test, engine[test_mask]),
+            auc(y_test, engine_aug[test_mask]),
             log_loss(y_test, engine_prob),
             accuracy(y_test, engine_prob),
         )
 
-        hp_prob = calibrate_1d(hp[train_mask], y_train)(hp[test_mask])
+        hp_prob = calibrate_1d(hp_aug[train_mask], y_train)(hp_aug[test_mask])
         results["hp-difference"] = (
-            auc(y_test, hp[test_mask]),
+            auc(y_test, hp_aug[test_mask]),
             log_loss(y_test, hp_prob),
             accuracy(y_test, hp_prob),
         )
@@ -325,22 +447,36 @@ def main() -> int:
 
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    selected_ll = float(means[selected][1])
     if out_path.is_file():
         old = torch.load(out_path, map_location="cpu", weights_only=False)
         old_name = "neural+ids" if (old.get("config") or {}).get("use_ids") else "neural-numeric"
         old_cv = (old.get("cv_mean") or {}).get(old_name)
-        if old_cv:
+        old_ll: Optional[float] = None
+        if old.get("cv_protocol") == CV_PROTOCOL and old_cv:
+            old_ll = float(old_cv[1])
             print(
-                "existing model (%s): auc %.3f, logloss %.3f"
-                % (old_name, old_cv[0], old_cv[1])
+                "existing model (%s, %s): auc %.3f, logloss %.3f"
+                % (old_name, CV_PROTOCOL, old_cv[0], old_ll)
             )
-            if float(means[selected][1]) >= float(old_cv[1]):
+            if selected_ll >= old_ll:
                 print("new model has no lower log-loss; keeping existing %s" % out_path)
                 return 0
             print("new model is better; replacing %s" % out_path)
+        else:
+            print(
+                "existing model (%s) has no %s CV score; new logloss %.3f must beat always-0.5 (%.3f)"
+                % (old_name, CV_PROTOCOL, selected_ll, float(np.log(2.0)))
+            )
+            if selected_ll >= float(np.log(2.0)):
+                print("new model is not better than always 0.5; keeping existing %s" % out_path)
+                return 0
+            print("new model beats always 0.5; replacing %s" % out_path)
 
-    # Final model on all rows.
-    model, mean, std = fit_model(numeric, ids, y, use_ids=use_ids, seed=SEED)
+    # Final model on all rows (original and mirrored).
+    model, mean, std = fit_model(
+        numeric_aug, ids_aug, y_aug, battles_aug, use_ids=use_ids, seed=SEED
+    )
     config = dict(DEFAULT_CONFIG)
     config["use_ids"] = use_ids
     torch.save(
@@ -350,8 +486,9 @@ def main() -> int:
             "state_dict": model.state_dict(),
             "numeric_mean": mean.tolist(),
             "numeric_std": std.tolist(),
-            "trained_rows": int(len(y)),
+            "trained_rows": int(len(y_aug)),
             "trained_battles": int(len(set(battles.tolist()))),
+            "cv_protocol": CV_PROTOCOL,
             "cv_mean": {name: [float(np.mean([v[i] for v in vals])) for i in range(3)] for name, vals in per_method.items()},
         },
         out_path,

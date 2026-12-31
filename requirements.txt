@@ -1,0 +1,4 @@
+# Python packages for the evaluator training scripts (contract/python, contract/tools).
+# Use with the project virtualenv: .venv/bin/python -m pip install -r requirements.txt
+torch==2.16.0
+numpy==2.5.5
